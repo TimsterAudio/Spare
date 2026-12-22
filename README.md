@@ -35,11 +35,30 @@ The first time, Windows may say it "protected your PC", because Spare isn't code
 
 ![The laptop](docs/laptop.png)
 
+## Taking the laptop away
+
+The laptop can be used while it's away. Before leaving, open Spare on it: it says whether it's **ready**, or whether to turn on the main computer first for a fresh copy.
+
+Back home, turn the laptop on, sooner or later. The main computer then asks one question:
+
+![Bringing work back](docs/bring-back.png)
+
+- **Changed on the laptop only:** it replaces the one on the main computer, whose older version is kept for 60 days in `Spare kept files\Before bringing back`.
+- **New on the laptop:** it goes in the same folder.
+- **Changed on both:** you get both. The laptop's is named `Letter (from the laptop)`.
+- **Deleted on the laptop:** nothing happens to the one on the main computer. A file that was renamed or moved comes back as a new one, beside the old.
+
+Nothing depends on doing it promptly. This covers the folders being backed up; email and files saved elsewhere on the laptop don't come back.
+
+## A new or repaired main computer
+
+Open `spare.exe` on it and choose **This is my main computer**. On the laptop, choose **Settings**, then **Pair again**, and type the code. It then offers to put everything back in its usual place. Backups wait until that's finished.
+
 ## What it does with your files
 
-- **One way.** Files go from the main computer to the laptop, never back.
+- **One way, unless you say so.** Files go from the main computer to the laptop. Nothing on the main computer changes unless someone there chooses to bring files back.
 - **Nothing is thrown away at once.** A file that's deleted or replaced on the main computer is kept on the laptop for 60 days, in `Spare kept files\Old versions`. A file saved many times a day is kept once for that day. If the laptop runs short of room, the oldest of these go first.
-- **Work done on the laptop is safe.** A file changed there is left alone. If the same file later changes on the main computer too, the laptop's version goes to `Spare kept files\Changed on this laptop`, and stays there.
+- **Work done on the laptop is safe.** A file changed there is left alone, and offered back. If the same file changes on the main computer too, the laptop's version goes to `Spare kept files\Changed on this laptop`, and is still offered.
 - **A sudden big change stops it.** If a large share of the files are changed or deleted at once (ransomware, a failing disk, or just a big tidy-up), Spare pauses, leaves the laptop's copies as they are and asks. A folder that can't be found is never taken to mean "delete it all".
 - **It's private.** The two computers talk directly, encrypted, and only to each other. Nothing goes to the internet.
 
@@ -59,7 +78,7 @@ The first time, Windows may say it "protected your PC", because Spare isn't code
 
 ## Updating
 
-Open the new `spare.exe` on each computer. It replaces the old one and keeps the settings.
+Open the new `spare.exe` on each computer. It replaces the old one and keeps the settings. Both need the same version: if they differ, Spare says which one to update.
 
 ## Trying it out
 

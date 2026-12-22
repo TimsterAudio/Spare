@@ -3,8 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, vec2, Align, Color32, CornerRadius, Layout, Sense, Ui};
+use spare_core::bring::{Item, Kind, SHELF};
 use spare_core::config::Role;
-use spare_core::engine::{count, files, size, Health, Snapshot};
+use spare_core::engine::{ago, count, files, size, Health, Snapshot};
 use spare_core::now_ms;
 use spare_core::proto::Place;
 use spare_core::sender::{Folder, Progress};
@@ -52,6 +53,9 @@ impl App {
         }
         match s.config.role {
             Some(Role::Main) if s.config.peer.is_none() => self.pair(ui, s),
+            Some(Role::Main) if s.config.folders.is_empty() && !s.config.holding.is_empty() => {
+                self.put_back(ui, s)
+            }
             Some(Role::Main) if s.config.folders.is_empty() || self.page == Page::Folders => {
                 self.folders(ui, s)
             }
@@ -458,6 +462,13 @@ impl App {
                 files,
                 of_files,
                 name,
+            }
+            | Progress::Bringing {
+                bytes,
+                of_bytes,
+                files,
+                of_files,
+                name,
             } = pr
             {
                 let share = if *of_bytes > 0 {
@@ -473,8 +484,48 @@ impl App {
                 );
             }
             muted(ui, "You can carry on using the computer.");
+        } else if s.config.restoring && !s.not_brought.is_empty() {
+            ui.horizontal(|ui| {
+                if button(ui, "Try again", true, true) {
+                    self.engine.back_up_now();
+                }
+                if button(ui, "Carry on without them", false, true) {
+                    self.engine.enough();
+                }
+            });
+        } else if !s.config.report.offer.is_empty() {
+            self.offer(ui, s);
         } else if button(ui, "Back up now", true, true) {
             self.engine.back_up_now();
+        }
+        if !s.not_brought.is_empty() {
+            sheet(ui, |ui| {
+                text(ui, "Not brought back", theme::display(22.0), p.ink);
+                short_list(ui, &s.not_brought);
+            });
+        }
+        if let Some((when, n)) = s.config.brought {
+            // For a few days, so he can see where things went.
+            if now_ms() - when < 3 * 24 * 60 * 60_000 {
+                sheet(ui, |ui| {
+                    text(
+                        ui,
+                        format!("{} came back from the laptop", files(n)),
+                        theme::display(22.0),
+                        p.ink,
+                    );
+                    muted(
+                        ui,
+                        format!(
+                            "{}. Any older versions they replaced are kept for {KEEP_DAYS} days.",
+                            capital(&ago(when, now_ms()))
+                        ),
+                    );
+                    if button(ui, "Show the older versions", false, true) {
+                        windows::open_folder(&self.engine.places().kept().join(SHELF));
+                    }
+                });
+            }
         }
 
         ui.add_space(14.0);
@@ -516,17 +567,139 @@ impl App {
         if !r.problems.is_empty() {
             sheet(ui, |ui| {
                 text(ui, "Not copied", theme::display(22.0), p.ink);
-                for x in r.problems.iter().take(6) {
-                    muted(ui, x);
+                short_list(ui, &r.problems);
+            });
+        }
+    }
+
+    /// What to do with the work done on the laptop.
+    fn offer(&mut self, ui: &mut Ui, s: &Snapshot) {
+        let offer = &s.config.report.offer;
+        if s.is_a_lot() {
+            notice(
+                ui,
+                "That's a great many files. If you didn't change that many on the laptop yourself, choose \"Leave them there\" and ask someone to look at the laptop.",
+            );
+        }
+        if self.sure == Some(Sure::Bring) {
+            para(
+                ui,
+                format!(
+                    "Bring back all {} files, even so?",
+                    count(offer.len() as u64)
+                ),
+            );
+            ui.horizontal(|ui| {
+                if button(ui, "Yes, bring them", false, true) {
+                    self.sure = None;
+                    self.engine.bring_back();
                 }
-                if r.problems.len() > 6 {
+                if button(ui, "Never mind", false, true) {
+                    self.sure = None;
+                }
+            });
+            return;
+        }
+        let one = offer.len() == 1;
+        ui.horizontal(|ui| {
+            if button(
+                ui,
+                if one {
+                    "Bring it back"
+                } else {
+                    "Bring them back"
+                },
+                true,
+                true,
+            ) {
+                if s.is_a_lot() {
+                    self.sure = Some(Sure::Bring);
+                } else {
+                    self.engine.bring_back();
+                }
+            }
+            if button(
+                ui,
+                if one {
+                    "Leave it there"
+                } else {
+                    "Leave them there"
+                },
+                false,
+                true,
+            ) {
+                self.engine.leave_there();
+            }
+            let label = match (self.show_offer, one) {
+                (true, _) => "Hide the list",
+                (_, true) => "Show me which",
+                _ => "Show me which ones",
+            };
+            if link(ui, label) {
+                self.show_offer = !self.show_offer;
+            }
+        });
+        if self.show_offer {
+            sheet(ui, |ui| {
+                for i in offer.iter().take(40) {
+                    let (name, where_, what) = about(i);
+                    text(ui, name, theme::semi(17.0), pal(ui).ink);
                     muted(
                         ui,
-                        format!("and {} more", count(r.problems.len() as u64 - 6)),
+                        format!("In {where_}, {}. {what}", ago(i.stat.mtime, now_ms())),
                     );
+                }
+                if offer.len() > 40 {
+                    muted(ui, format!("and {} more", count(offer.len() as u64 - 40)));
                 }
             });
         }
+    }
+
+    /// A new main computer, and a laptop full of files from the old one.
+    fn put_back(&mut self, ui: &mut Ui, s: &Snapshot) {
+        let p = pal(ui);
+        let h = &s.config.holding;
+        let name = s
+            .config
+            .peer
+            .as_ref()
+            .map_or("The laptop", |x| x.name.as_str());
+        heading(ui, "Put your files on this computer?");
+        para(ui, format!("{name} is holding a spare copy already:"));
+        sheet(ui, |ui| {
+            for (place, n, b) in h.iter().filter(|h| h.1 > 0) {
+                ui.horizontal(|ui| {
+                    text(ui, place.label(), theme::semi(18.0), p.ink);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        muted(ui, format!("{}, {}", files(*n), size(*b)));
+                    });
+                });
+            }
+        });
+        if self.sure == Some(Sure::Afresh) {
+            para(ui, "You'll choose which of this computer's folders to back up. The files on the laptop stay there, but Spare won't copy them here.");
+            ui.horizontal(|ui| {
+                if button(ui, "Yes, start afresh", false, true) {
+                    self.sure = None;
+                    self.engine.start_afresh();
+                }
+                if button(ui, "Never mind", false, true) {
+                    self.sure = None;
+                }
+            });
+            return;
+        }
+        muted(ui, "Each goes to its usual place. Files already on this computer aren't touched, and backups carry on afterwards.");
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if button(ui, "Put my files here", true, true) {
+                self.engine.restore();
+            }
+            if button(ui, "No, start afresh", false, true) {
+                self.sure = Some(Sure::Afresh);
+            }
+        });
     }
 
     fn laptop_home(&mut self, ui: &mut Ui, s: &Snapshot) {
@@ -534,6 +707,7 @@ impl App {
         ui.add_space(6.0);
         self.status(ui, s);
         ui.add_space(14.0);
+        self.travel(ui, s);
         history(ui, s);
         sheet(ui, |ui| {
             text(
@@ -559,6 +733,43 @@ impl App {
             let r = &s.config.report;
             muted(ui, format!("Holding {}, {}", files(r.files), size(r.bytes)));
         }
+    }
+
+    /// Taking the laptop away, and bringing work home.
+    fn travel(&self, ui: &mut Ui, s: &Snapshot) {
+        let p = pal(ui);
+        let Some(last) = s.config.last else { return };
+        let name = s
+            .config
+            .peer
+            .as_ref()
+            .map_or("the main computer", |x| x.name.as_str());
+        sheet(ui, |ui| {
+            if s.to_take_home > 0 {
+                let n = s.to_take_home as u64;
+                text(
+                    ui,
+                    format!("{} to take home", files(n)),
+                    theme::display(22.0),
+                    p.ink,
+                );
+                para(ui, format!("You've worked on {} here. When you're home, leave this laptop on for a while and {name} will ask about bringing {} back.", if n == 1 { "it" } else { "them" }, if n == 1 { "it" } else { "them" }));
+                return;
+            }
+            text(ui, "Taking the laptop away?", theme::display(22.0), p.ink);
+            let when = ago(last, now_ms());
+            if s.is_ready_to_travel(now_ms()) {
+                para(
+                    ui,
+                    format!(
+                        "It's ready. Everything up to {} is here.",
+                        if when == "just now" { "now" } else { &when }
+                    ),
+                );
+            } else {
+                para(ui, format!("Not quite: the last backup was {when}. Turn on {name}, leave both on until this says it's ready, then go."));
+            }
+        });
     }
 
     fn settings(&mut self, ui: &mut Ui, s: &Snapshot) {
@@ -670,6 +881,38 @@ fn history(ui: &mut Ui, s: &Snapshot) {
             });
         });
     });
+}
+
+/// A file on offer: its name, where it is, and what happens to it.
+fn about(i: &Item) -> (String, String, &'static str) {
+    let (dir, name) = i.path.rsplit_once('/').unwrap_or(("", &i.path));
+    let place = i.place.label();
+    let dir = if dir.is_empty() {
+        place
+    } else {
+        format!("{place} \u{203a} {}", dir.replace('/', " \u{203a} "))
+    };
+    let what = match i.kind {
+        Kind::Changed => "Replaces the one here, which is kept.",
+        Kind::New | Kind::Missing => "New.",
+        Kind::Both => "Changed here too, so you'll have both.",
+    };
+    (name.into(), dir, what)
+}
+
+fn short_list(ui: &mut Ui, l: &[String]) {
+    for x in l.iter().take(6) {
+        muted(ui, x);
+    }
+    if l.len() > 6 {
+        muted(ui, format!("and {} more", count(l.len() as u64 - 6)));
+    }
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
 
 /// "Documents, Pictures and Desktop"

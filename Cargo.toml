@@ -1,6 +1,6 @@
 [package]
 name = "spare"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Keeps a spare copy of one Windows computer's files on another"
 authors = ["TimsterAudio"]

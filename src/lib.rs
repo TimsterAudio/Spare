@@ -3,11 +3,12 @@
 //! The same program runs on both computers. The **desktop** ([`sender`])
 //! looks for the **laptop** ([`receiver`]) on the local network ([`find`]),
 //! connects over an encrypted link ([`secure`]) and copies what changed. The
-//! copy goes one way: the laptop never sends a file back or changes anything
-//! on the desktop. What the laptop holds, and the old versions it keeps, are
+//! copy goes one way, except when the person at the desktop asks for work
+//! done on the laptop to be brought back ([`bring`]). What the laptop holds, and the old versions it keeps, are
 //! in [`vault`]. [`engine`] runs it all on background threads and gives the
 //! window a [`engine::Snapshot`] to draw.
 
+pub mod bring;
 pub mod config;
 pub mod engine;
 pub mod find;

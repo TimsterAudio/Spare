@@ -12,7 +12,8 @@ One Windows program that keeps a spare copy of a desktop's files on a laptop. Ma
 ## Hard rules
 
 - **Losing a file is the worst outcome.** The laptop never overwrites or deletes outright: things move to `Spare kept files`. When unsure, keep both, wait, or stop and ask.
-- **One way.** The laptop never sends files back or changes the desktop.
+- **The desktop only changes when someone at it says so.** Backups go one way. Files come back (`bring.rs`) after a yes on the desktop, never by themselves, and what they replace is kept. What to offer is worked out from the laptop's record of what was sent, never from which file is newer.
+- **No backup while restoring.** An empty new desktop must never look like "everything was deleted".
 - **Never take "can't see it" for "deleted".** A missing or unreadable folder stops deletions under it.
 - **No Windows shares, passwords or accounts, and no internet.** Pairing is the code (SPAKE2), then the two computers' own keys (Noise IK).
 - **Paths from the network are checked** (`vault::check`) before they touch the disk.

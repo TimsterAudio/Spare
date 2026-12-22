@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 1;
+use crate::scan::Stat;
+
+pub const VERSION: u32 = 2;
 
 /// A file this big waits for the laptop's go-ahead before it's sent.
 pub const BIG: u64 = 1024 * 1024;
@@ -65,6 +67,29 @@ pub struct Entry {
     pub mtime: i64,
     pub hash: String,
     pub held: Held,
+    /// The laptop's own version, if it was changed there and nobody has said
+    /// what to do about it yet.
+    pub worked_on: Option<Stat>,
+}
+
+/// A file on the laptop that didn't come from the desktop.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Loose {
+    pub path: String,
+    pub stat: Stat,
+    /// Made since this folder's first backup, not there all along.
+    pub new: bool,
+}
+
+/// The laptop's version of a file changed on both computers, set aside when
+/// the desktop's took its place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Aside {
+    pub place: Place,
+    pub path: String,
+    /// Where it is, inside the laptop's kept files.
+    pub at: String,
+    pub stat: Stat,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -114,6 +139,26 @@ pub enum Ask {
         files: u64,
         bytes: u64,
     },
+    /// What is held altogether? For a new or repaired desktop.
+    Holding,
+    /// Send me your version of a file: the one in its place, or one set
+    /// aside.
+    Get {
+        place: Place,
+        path: String,
+        aside: Option<String>,
+    },
+    /// Don't offer this version again: it's been brought back, or isn't
+    /// wanted.
+    Settled {
+        place: Place,
+        path: String,
+        aside: Option<String>,
+    },
+    /// Which versions are set aside and not settled?
+    Asides,
+    /// Start the records afresh. Files stay where they are.
+    Forget,
     /// Still here, just busy. Needs no answer.
     Busy,
 }
@@ -127,9 +172,15 @@ pub enum Reply {
     },
     List {
         files: Vec<Entry>,
-        /// Files in the folder that didn't come from the desktop: path, size.
-        loose: Vec<(String, u64)>,
+        loose: Vec<Loose>,
     },
+    /// Each place, with its files and bytes.
+    Holding(Vec<(Place, u64, u64)>),
+    /// A file asked for; its data follows, then `GotEnd`.
+    Got(Stat),
+    /// Its hash, or `None` if it changed on the way.
+    GotEnd(Option<String>),
+    Asides(Vec<Aside>),
     Hash(Option<String>),
     Done,
     /// This one file couldn't be done, and why.

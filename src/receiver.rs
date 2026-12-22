@@ -1,12 +1,15 @@
 //! The laptop's side of a backup: answers the desktop and hands files to the
 //! [`Vault`](crate::vault::Vault).
 
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
+
 use crate::proto::{Ask, Reply, BIG, VERSION};
-use crate::scan::Stat;
-use crate::secure::{Link, Message};
+use crate::scan::{self, Stat};
+use crate::secure::{Link, Message, CHUNK};
 use crate::vault::{plain, Arriving, Refused, Vault};
 
 /// How often a busy computer says it's still there.
@@ -15,6 +18,8 @@ pub const TICK: Duration = Duration::from_secs(5);
 /// What happened, for the laptop's window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    /// A file went back to the desktop.
+    Sent,
     Started {
         name: String,
     },
@@ -115,6 +120,23 @@ pub fn serve(
             } => done(vault.adopt(&place, &path, Stat { size, mtime }, hash)),
             Ask::Touch { place, path, mtime } => done(vault.touch(&place, &path, mtime)),
             Ask::Delete { place, path } => done(vault.delete(&place, &path)),
+            Ask::Holding => Reply::Holding(vault.holding()),
+            Ask::Asides => Reply::Asides(vault.asides()),
+            Ask::Get { place, path, aside } => {
+                match vault.open_version(&place, &path, aside.as_deref()) {
+                    Ok((f, stat)) => {
+                        link.text(&Reply::Got(stat))?;
+                        let hash = send_file(link, f, stat)?;
+                        on(Event::Sent);
+                        Reply::GotEnd(hash)
+                    }
+                    Err(e) => Reply::No(plain(&e)),
+                }
+            }
+            Ask::Settled { place, path, aside } => {
+                done(vault.settle(&place, &path, aside.as_deref()))
+            }
+            Ask::Forget => done(vault.forget().map_err(Refused::from)),
             Ask::Finish {
                 complete,
                 files,
@@ -131,6 +153,29 @@ pub fn serve(
         };
         link.send(&reply)?;
     }
+}
+
+/// Sends a file's data. Gives its hash, or `None` if it changed meanwhile.
+fn send_file(link: &mut Link, mut f: File, stat: Stat) -> io::Result<Option<String>> {
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; CHUNK];
+    let mut got = 0u64;
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                hash.update(&buf[..n]);
+                link.data(&buf[..n])?;
+                got += n as u64;
+                if got > stat.size {
+                    break;
+                }
+            }
+            Err(_) => return Ok(None),
+        }
+    }
+    let same = got == stat.size && f.metadata().is_ok_and(|m| Stat::of(&m) == stat);
+    Ok(same.then(|| scan::hex(hash.finalize())))
 }
 
 fn done(r: Result<(), Refused>) -> Reply {

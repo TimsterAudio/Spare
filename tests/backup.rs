@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use spare_core::bring::{self, Bringer, Brought, Item, Kind};
 use spare_core::config::Role;
 use spare_core::engine::{Engine, Health};
 use spare_core::proto::Place;
+use spare_core::secure::Link;
 use spare_core::sender::{hello, Folder, Report, Sender, Stop, Upheaval};
 use spare_core::vault::{Places, Vault};
 use spare_core::{receiver, scan, secure};
@@ -52,6 +54,33 @@ impl Pair {
     }
 
     fn run_with(&self, folders: &[Folder]) -> Result<Report, Stop> {
+        self.visit(|link| {
+            Sender {
+                link,
+                cancel: &AtomicBool::new(false),
+                progress: &mut |_| {},
+                approved: self.approved,
+            }
+            .run(folders)
+        })
+    }
+
+    /// Brings these back from the laptop.
+    fn bring(&self, items: Vec<Item>) -> Brought {
+        self.visit(|link| {
+            Bringer {
+                link,
+                cancel: &AtomicBool::new(false),
+                progress: &mut |_| {},
+                kept: self.d("Spare kept files"),
+            }
+            .run(&self.folders(), items)
+        })
+        .unwrap()
+    }
+
+    /// Connects, and does something.
+    fn visit<R>(&self, f: impl FnOnce(&mut Link) -> R) -> R {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut addr = l.local_addr().unwrap();
         if let Some(limit) = self.cut_after {
@@ -80,13 +109,7 @@ impl Pair {
         let mut link =
             secure::talk_as_desktop(TcpStream::connect(addr).unwrap(), &dk, &lpub).unwrap();
         hello(&mut link, "DESKTOP").unwrap();
-        let r = Sender {
-            link: &mut link,
-            cancel: &AtomicBool::new(false),
-            progress: &mut |_| {},
-            approved: self.approved,
-        }
-        .run(folders);
+        let r = f(&mut link);
         drop(link);
         let _ = server.join().unwrap();
         r
@@ -208,8 +231,8 @@ fn work_on_the_laptop_is_left_alone() {
     write(p.l("Documents/letter.txt"), "typed on the laptop", 5);
     fs::remove_file(p.l("Documents/empty.txt")).unwrap();
     let r = p.run().unwrap();
-    // The missing one is put back; the changed one stays.
-    assert_eq!((r.copied, r.left_alone), (1, 1));
+    // The missing one is put back; the changed one stays, and is offered.
+    assert_eq!((r.copied, r.offer.len()), (1, 1));
     assert_eq!(
         fs::read(p.l("Documents/letter.txt")).unwrap(),
         b"typed on the laptop"
@@ -389,4 +412,222 @@ fn a_laptop_that_vanishes_midway_catches_up() {
     p.cut_after = None;
     assert_eq!(p.run().unwrap().copied, 1);
     p.same();
+}
+
+/// A weekend away: files changed, made, deleted and changed on both.
+#[test]
+fn work_from_a_weekend_away_comes_back() {
+    let p = filled();
+    write(p.l("Documents/laptop's own.txt"), "here before Spare", 5000);
+    write(p.d("Documents/both.txt"), "before", 1000);
+    write(p.d("Documents/untouched.txt"), "same", 1000);
+    assert!(p.run().unwrap().offer.is_empty());
+
+    write(
+        p.l("Documents/letter.txt"),
+        "Dear bank, from the beach",
+        300,
+    );
+    write(p.l("My photos/Beach/sand.jpg"), "sand", 300);
+    write(p.l("Documents/both.txt"), "laptop version", 300);
+    fs::remove_file(p.l("Documents/untouched.txt")).unwrap();
+    // Home again, he starts on the desktop and forgets the laptop for days.
+    write(p.d("Documents/both.txt"), "desktop version", 200);
+
+    let r = p.run().unwrap();
+    let mut got: Vec<_> = r.offer.iter().map(|i| (i.kind, i.path.as_str())).collect();
+    got.sort_by_key(|g| g.1);
+    assert_eq!(
+        got,
+        [
+            (Kind::New, "Beach/sand.jpg"),
+            (Kind::Both, "both.txt"),
+            (Kind::Changed, "letter.txt"),
+        ]
+    );
+    // Nothing on the desktop has changed by itself, and asking again gives
+    // the same answer.
+    assert_eq!(fs::read(p.d("Documents/letter.txt")).unwrap(), b"Dear bank");
+    assert_eq!(p.run().unwrap().offer, r.offer);
+
+    let b = p.bring(r.offer);
+    assert_eq!((b.came, b.later.len(), b.failed.len()), (3, 0, 0), "{b:?}");
+    let read = |f: &str| fs::read_to_string(p.d(f)).unwrap();
+    assert_eq!(read("Documents/letter.txt"), "Dear bank, from the beach");
+    assert_eq!(read("My photos/Beach/sand.jpg"), "sand");
+    assert_eq!(read("Documents/both.txt"), "desktop version");
+    assert_eq!(
+        read("Documents/both (from the laptop).txt"),
+        "laptop version"
+    );
+    assert_eq!(read("Documents/untouched.txt"), "same");
+    assert!(!p.d("Documents/laptop's own.txt").exists());
+    let kept = tree(&p.d("Spare kept files/Before bringing back"));
+    assert_eq!(kept.values().collect::<Vec<_>>(), [b"Dear bank"]);
+
+    // Settled: only the new neighbour goes over, and nothing's offered.
+    let r = p.run().unwrap();
+    assert_eq!((r.copied, r.deleted, r.offer.len()), (1, 0, 0), "{r:?}");
+    fs::remove_file(p.l("Documents/laptop's own.txt")).unwrap();
+    p.same();
+}
+
+#[test]
+fn versions_not_wanted_arent_offered_again() {
+    let p = filled();
+    write(p.d("Documents/both.txt"), "before", 1000);
+    p.run().unwrap();
+    write(p.l("Documents/letter.txt"), "scribble", 300);
+    write(p.l("Documents/new.txt"), "scrap", 300);
+    write(p.l("Documents/both.txt"), "laptop", 300);
+    write(p.d("Documents/both.txt"), "desktop", 200);
+    let offer = p.run().unwrap().offer;
+    assert_eq!(offer.len(), 3);
+    p.visit(|l| bring::leave(l, &offer)).unwrap();
+    let r = p.run().unwrap();
+    assert_eq!((r.offer.len(), r.left_alone), (0, 1));
+    assert_eq!(fs::read(p.l("Documents/letter.txt")).unwrap(), b"scribble");
+    // Worked on again, it's offered again.
+    write(p.l("Documents/letter.txt"), "a proper letter", 100);
+    assert_eq!(p.run().unwrap().offer.len(), 1);
+}
+
+#[test]
+fn a_file_changed_here_since_the_question_isnt_replaced() {
+    let p = filled();
+    p.run().unwrap();
+    write(p.l("Documents/letter.txt"), "laptop", 300);
+    let offer = p.run().unwrap().offer;
+    write(p.d("Documents/letter.txt"), "just typed", 100);
+    let b = p.bring(offer);
+    assert_eq!((b.came, b.later.len()), (0, 1));
+    assert_eq!(
+        fs::read(p.d("Documents/letter.txt")).unwrap(),
+        b"just typed"
+    );
+    // The backup sets the laptop's aside; then it comes alongside.
+    let r = p.run().unwrap();
+    assert_eq!(r.offer[0].kind, Kind::Both);
+    assert_eq!(p.bring(r.offer).came, 1);
+    assert!(p.d("Documents/letter (from the laptop).txt").exists());
+}
+
+#[test]
+fn a_file_deleted_here_but_worked_on_there_is_offered() {
+    let p = filled();
+    p.run().unwrap();
+    write(p.l("Documents/letter.txt"), "still needed", 300);
+    fs::remove_file(p.d("Documents/letter.txt")).unwrap();
+    p.run().unwrap();
+    let r = p.run().unwrap();
+    assert_eq!(r.offer.len(), 1);
+    assert_eq!(p.bring(r.offer).came, 1);
+    assert_eq!(
+        fs::read(p.d("Documents/letter.txt")).unwrap(),
+        b"still needed"
+    );
+    assert_eq!(p.run().unwrap().offer.len(), 0);
+}
+
+#[test]
+fn a_laptop_cant_put_files_outside_the_folders() {
+    let p = filled();
+    p.run().unwrap();
+    let mut i = Item {
+        place: Place::Documents,
+        path: "../escaped.txt".into(),
+        stat: scan::Stat { size: 1, mtime: 0 },
+        kind: Kind::New,
+        base: None,
+        aside: None,
+    };
+    assert_eq!(p.bring(vec![i.clone()]).failed.len(), 1);
+    // Nor can the desktop be talked into reading one that isn't on the list.
+    i.path = "x.txt".into();
+    i.kind = Kind::Both;
+    i.aside = Some("../data/record".into());
+    assert_eq!(p.bring(vec![i]).failed.len(), 1);
+    assert!(!p.d("escaped.txt").exists());
+}
+
+/// A new PC and an old laptop: everything goes back, and nothing on the
+/// laptop is taken as deleted.
+#[test]
+fn a_new_computer_gets_everything_back() {
+    let p = filled();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let start = |home: &Path| {
+        Engine::start(
+            home.join("data"),
+            Places::under(home),
+            port,
+            Box::new(|| {}),
+        )
+        .unwrap()
+    };
+    let at = format!("127.0.0.1:{port}");
+    let laptop = start(p.laptop.path());
+    laptop.choose(Role::Laptop);
+    wait(&laptop, "a code", |s| s.code.is_some());
+    let old = start(p.desktop.path());
+    old.choose(Role::Main);
+    std::thread::sleep(Duration::from_millis(300));
+    old.pair(at.clone(), laptop.snapshot().code.unwrap());
+    wait(&old, "pairing", |s| s.config.peer.is_some());
+    assert!(old.snapshot().config.holding.is_empty());
+    let desktop = Folder {
+        place: Place::Desktop,
+        path: p.d("Desktop"),
+    };
+    fs::create_dir_all(&desktop.path).unwrap();
+    let all: Vec<Folder> = p.folders().into_iter().chain([desktop]).collect();
+    old.set_folders(all);
+    wait(&old, "a backup", |s| s.config.last.is_some());
+
+    // One weekend of work, asked about and brought back by the engine.
+    write(p.l("Documents/letter.txt"), "from the beach", 300);
+    wait(&laptop, "something to take home", |s| {
+        // Counted every few minutes, and after each backup.
+        old.back_up_now();
+        s.to_take_home == 1
+    });
+    wait(&old, "the question", |s| s.config.report.offer.len() == 1);
+    assert_eq!(
+        old.snapshot().standing(spare_core::now_ms()).headline,
+        "You worked on 1 file on the laptop"
+    );
+    old.bring_back();
+    wait(&old, "the letter", |s| {
+        s.config.brought.is_some_and(|b| b.1 == 1) && s.progress.is_none()
+    });
+    assert_eq!(
+        fs::read(p.d("Documents/letter.txt")).unwrap(),
+        b"from the beach"
+    );
+    wait(&laptop, "nothing left to take", |s| s.to_take_home == 0);
+
+    // The desktop dies.
+    drop(old);
+    laptop.unpair();
+    let new = Pair::new();
+    let pc = start(new.desktop.path());
+    pc.choose(Role::Main);
+    pc.pair(at, laptop.snapshot().code.unwrap());
+    wait(&pc, "pairing", |s| s.config.peer.is_some());
+    let h = pc.snapshot().config.holding;
+    assert_eq!(h.iter().map(|h| h.1).sum::<u64>(), 5, "{h:?}");
+    pc.restore();
+    wait(&pc, "a backup after", |s| s.config.last.is_some());
+    for f in ["Documents", "My photos"] {
+        assert_eq!(tree(&new.d(f)), tree(&p.l(f)), "{f}");
+    }
+    let s = pc.snapshot();
+    assert_eq!((s.config.report.deleted, s.config.report.copied), (0, 0));
+    // The empty Desktop is still looked after.
+    assert_eq!(s.config.folders.len(), 3);
+    assert_eq!(s.standing(spare_core::now_ms()).health, Health::Good);
 }

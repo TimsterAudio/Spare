@@ -6,7 +6,7 @@
 //! [`KEEP_DAYS`](crate::KEEP_DAYS) days. A file that someone changed *on the
 //! laptop* goes to `Spare kept files/Changed on this laptop`, and stays.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::proto::{Entry, Held, Place};
+use crate::proto::{Aside, Entry, Held, Loose, Place};
 use crate::scan::{self, fold, full, Stat};
 use crate::KEEP_DAYS;
 
@@ -122,6 +122,10 @@ struct Sent {
     hash: String,
     /// The laptop copy's own time, as the disk stored it.
     here: i64,
+    /// A version made on the laptop that's been settled: brought back
+    /// another way, or not wanted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settled: Option<Stat>,
 }
 
 /// One line of the record: a file sent, or forgotten.
@@ -130,6 +134,20 @@ struct Line {
     k: String,
     p: String,
     s: Option<Sent>,
+    /// Something else to note, in place of a file sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    x: Option<Note>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+enum Note {
+    /// This place has had its first backup begun.
+    Seen(Place),
+    /// This file was the laptop's own all along.
+    Own,
+    Aside(Aside),
+    /// The version set aside here has been dealt with.
+    AsideSettled,
 }
 
 /// The files sent for each place, by folded path. Every change is appended
@@ -139,52 +157,132 @@ struct Record {
     file: PathBuf,
     out: Option<File>,
     places: HashMap<String, BTreeMap<String, (String, Sent)>>,
+    seen: BTreeMap<String, Place>,
+    /// The laptop's own files, by place and folded path.
+    own: HashMap<String, HashSet<String>>,
+    asides: BTreeMap<String, Aside>,
 }
 
 impl Record {
     fn open(file: PathBuf) -> io::Result<Record> {
-        let mut places: HashMap<String, BTreeMap<String, (String, Sent)>> = HashMap::new();
-        match File::open(&file) {
+        let mut r = Record {
+            file,
+            out: None,
+            places: HashMap::new(),
+            seen: BTreeMap::new(),
+            own: HashMap::new(),
+            asides: BTreeMap::new(),
+        };
+        match File::open(&r.file) {
             Ok(f) => {
                 for line in BufReader::new(f).lines() {
                     // A half-written last line is skipped: its file is then
                     // found and matched up by its contents.
-                    let Ok(l) = serde_json::from_str::<Line>(&line?) else {
-                        continue;
-                    };
-                    let m = places.entry(l.k).or_default();
-                    match l.s {
-                        Some(s) => {
-                            m.insert(fold(&l.p), (l.p, s));
-                        }
-                        None => {
-                            m.remove(&fold(&l.p));
-                        }
+                    if let Ok(l) = serde_json::from_str::<Line>(&line?) {
+                        r.take(l);
                     }
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        if let Some(d) = file.parent() {
+        r.tidy()?;
+        Ok(r)
+    }
+
+    /// Writes everything afresh, without the history.
+    fn tidy(&mut self) -> io::Result<()> {
+        self.out = None;
+        if let Some(d) = self.file.parent() {
             fs::create_dir_all(d)?;
         }
-        let tmp = file.with_extension("new");
+        let tmp = self.file.with_extension("new");
         let mut w = io::BufWriter::new(File::create(&tmp)?);
-        for (k, m) in &places {
+        let mut put = |k: &str, p: &str, s: Option<&Sent>, x: Option<Note>| {
+            write_line(
+                &mut w,
+                &Line {
+                    k: k.into(),
+                    p: p.into(),
+                    s: s.cloned(),
+                    x,
+                },
+            )
+        };
+        for (k, p) in &self.seen {
+            put(k, "", None, Some(Note::Seen(p.clone())))?;
+        }
+        for (k, own) in &self.own {
+            for p in own {
+                put(k, p, None, Some(Note::Own))?;
+            }
+        }
+        for a in self.asides.values() {
+            put(&a.place.key(), &a.at, None, Some(Note::Aside(a.clone())))?;
+        }
+        for (k, m) in &self.places {
             for (p, s) in m.values() {
-                write_line(&mut w, k, p, Some(s))?;
+                put(k, p, Some(s), None)?;
             }
         }
         w.flush()?;
         drop(w);
-        fs::rename(&tmp, &file)?;
-        let out = fs::OpenOptions::new().append(true).open(&file)?;
-        Ok(Record {
-            file,
-            out: Some(out),
-            places,
+        fs::rename(&tmp, &self.file)?;
+        self.out = Some(fs::OpenOptions::new().append(true).open(&self.file)?);
+        Ok(())
+    }
+
+    fn take(&mut self, l: Line) {
+        match (l.x, l.s) {
+            (Some(Note::Seen(p)), _) => {
+                self.seen.insert(l.k, p);
+            }
+            (Some(Note::Own), _) => {
+                self.own.entry(l.k).or_default().insert(fold(&l.p));
+            }
+            (Some(Note::Aside(a)), _) => {
+                self.asides.insert(l.p, a);
+            }
+            (Some(Note::AsideSettled), _) => {
+                self.asides.remove(&l.p);
+            }
+            (None, Some(s)) => {
+                let f = fold(&l.p);
+                if let Some(o) = self.own.get_mut(&l.k) {
+                    o.remove(&f);
+                }
+                self.places.entry(l.k).or_default().insert(f, (l.p, s));
+            }
+            (None, None) => {
+                if let Some(m) = self.places.get_mut(&l.k) {
+                    m.remove(&fold(&l.p));
+                }
+            }
+        }
+    }
+
+    fn add(&mut self, l: Line) -> io::Result<()> {
+        if self.out.is_none() {
+            self.out = Some(fs::OpenOptions::new().append(true).open(&self.file)?);
+        }
+        let mut line = Vec::new();
+        write_line(&mut line, &l)?;
+        self.out.as_mut().unwrap().write_all(&line)?;
+        self.take(l);
+        Ok(())
+    }
+
+    fn note(&mut self, key: &str, path: &str, x: Note) -> io::Result<()> {
+        self.add(Line {
+            k: key.into(),
+            p: path.into(),
+            s: None,
+            x: Some(x),
         })
+    }
+
+    fn is_own(&self, key: &str, path: &str) -> bool {
+        self.own.get(key).is_some_and(|o| o.contains(&fold(path)))
     }
 
     fn get(&self, key: &str, path: &str) -> Option<&Sent> {
@@ -192,32 +290,17 @@ impl Record {
     }
 
     fn set(&mut self, key: &str, path: &str, s: Option<Sent>) -> io::Result<()> {
-        if self.out.is_none() {
-            self.out = Some(fs::OpenOptions::new().append(true).open(&self.file)?);
-        }
-        let mut line = Vec::new();
-        write_line(&mut line, key, path, s.as_ref())?;
-        self.out.as_mut().unwrap().write_all(&line)?;
-        let m = self.places.entry(key.to_string()).or_default();
-        match s {
-            Some(s) => {
-                m.insert(fold(path), (path.to_string(), s));
-            }
-            None => {
-                m.remove(&fold(path));
-            }
-        }
-        Ok(())
+        self.add(Line {
+            k: key.into(),
+            p: path.into(),
+            s,
+            x: None,
+        })
     }
 }
 
-fn write_line(w: &mut impl Write, k: &str, p: &str, s: Option<&Sent>) -> io::Result<()> {
-    let l = Line {
-        k: k.into(),
-        p: p.into(),
-        s: s.cloned(),
-    };
-    serde_json::to_writer(&mut *w, &l)?;
+fn write_line(w: &mut impl Write, l: &Line) -> io::Result<()> {
+    serde_json::to_writer(&mut *w, l)?;
     w.write_all(b"\n")
 }
 
@@ -285,8 +368,8 @@ pub struct Vault {
     today: fn() -> NaiveDate,
 }
 
-/// Files sent, and the others in the folder (path, size).
-pub type Listing = (Vec<Entry>, Vec<(String, u64)>);
+/// Files sent, and the others in the folder.
+pub type Listing = (Vec<Entry>, Vec<Loose>);
 
 type Tick<'a> = &'a mut dyn FnMut();
 
@@ -322,7 +405,9 @@ impl Vault {
             .unwrap_or_default();
         let mut out = Vec::with_capacity(sent.len());
         for (path, mut s) in sent {
-            let held = match found.remove(&fold(&path)) {
+            let there = found.remove(&fold(&path));
+            let now = there.as_ref().map(|t| t.1);
+            let held = match there {
                 None if full(&root, &path).exists() => Held::Changed,
                 None => Held::Missing,
                 Some((_, st)) if st.size == s.size && st.mtime == s.here => Held::Same,
@@ -344,10 +429,119 @@ impl Vault {
                 mtime: s.mtime,
                 hash: s.hash,
                 held,
+                worked_on: now.filter(|n| held == Held::Changed && s.settled != Some(*n)),
             });
         }
-        let loose = found.into_values().map(|(p, s)| (p, s.size)).collect();
+        if !self.record.seen.contains_key(&key) {
+            // The first time: what's here now was the laptop's all along.
+            for (p, _) in found.values() {
+                self.record.note(&key, p, Note::Own)?;
+            }
+            self.record.note(&key, "", Note::Seen(place.clone()))?;
+        }
+        let loose = found
+            .into_values()
+            .map(|(path, stat)| Loose {
+                new: !self.record.is_own(&key, &path),
+                path,
+                stat,
+            })
+            .collect();
         Ok((out, loose))
+    }
+
+    /// Each place backed up here, with its files and bytes; empty ones too,
+    /// so a new desktop goes on protecting them.
+    pub fn holding(&self) -> Vec<(Place, u64, u64)> {
+        self.record
+            .seen
+            .iter()
+            .map(|(k, place)| {
+                let m = self.record.places.get(k);
+                let sizes = m.into_iter().flat_map(|m| m.values()).map(|(_, s)| s.size);
+                (place.clone(), sizes.clone().count() as u64, sizes.sum())
+            })
+            .collect()
+    }
+
+    pub fn asides(&self) -> Vec<Aside> {
+        let kept = self.places.kept();
+        self.record
+            .asides
+            .values()
+            .filter(|a| full(&kept, &a.at).is_file())
+            .cloned()
+            .collect()
+    }
+
+    /// How many files were made or changed on this laptop and are yet to go
+    /// to the desktop.
+    pub fn to_take_home(&mut self) -> usize {
+        let places: Vec<Place> = self.record.seen.values().cloned().collect();
+        let mut n = self.asides().len();
+        for p in places {
+            if let Ok((files, loose)) = self.list(&p, &mut || {}) {
+                n += files.iter().filter(|e| e.worked_on.is_some()).count();
+                n += loose.iter().filter(|l| l.new).count();
+            }
+        }
+        n
+    }
+
+    /// Opens the laptop's version of a file, to send to the desktop.
+    pub fn open_version(
+        &self,
+        place: &Place,
+        path: &str,
+        aside: Option<&str>,
+    ) -> io::Result<(File, Stat)> {
+        let file = match aside {
+            // Only what's on the list, so a path can't be made up.
+            Some(at) if self.record.asides.contains_key(at) => full(&self.places.kept(), at),
+            Some(_) => return Err(io::ErrorKind::NotFound.into()),
+            None => {
+                check(path)?;
+                full(&self.places.resolve(place)?, path)
+            }
+        };
+        let f = File::open(file)?;
+        let m = f.metadata()?;
+        if !m.is_file() {
+            return Err(io::Error::other("it isn't a file"));
+        }
+        Ok((f, Stat::of(&m)))
+    }
+
+    /// Stops offering a version made on the laptop.
+    pub fn settle(
+        &mut self,
+        place: &Place,
+        path: &str,
+        aside: Option<&str>,
+    ) -> Result<(), Refused> {
+        let key = place.key();
+        if let Some(at) = aside {
+            return Ok(self.record.note(&key, at, Note::AsideSettled)?);
+        }
+        check(path)?;
+        let now = fs::metadata(full(&self.places.resolve(place)?, path))?;
+        match self.record.get(&key, path).cloned() {
+            Some(mut s) => {
+                s.settled = Some(Stat::of(&now));
+                Ok(self.record.set(&key, path, Some(s))?)
+            }
+            None => Ok(self.record.note(&key, path, Note::Own)?),
+        }
+    }
+
+    /// Forgets what was sent, for a desktop starting afresh. The files stay,
+    /// as the laptop's own.
+    pub fn forget(&mut self) -> io::Result<()> {
+        self.record.places.clear();
+        self.record.seen.clear();
+        self.record.own.clear();
+        self.record.asides.clear();
+        self.record.tidy()
     }
 
     pub fn hash(&self, place: &Place, path: &str, tick: Tick) -> Option<String> {
@@ -374,6 +568,7 @@ impl Vault {
             mtime: from.mtime,
             hash,
             here: Stat::of(&m).mtime,
+            settled: None,
         };
         Ok(self.record.set(&place.key(), path, Some(s))?)
     }
@@ -441,16 +636,31 @@ impl Vault {
                 return Err(Refused::Because("there's a folder with that name".into()));
             }
             let ours = self.is_ours(&key, &a.path, &dest, &m);
-            self.set_aside(
-                &a.place,
-                &a.path,
-                &dest,
-                if ours {
-                    Why::Replaced
-                } else {
-                    Why::ChangedHere
-                },
-            )?;
+            let why = if ours {
+                Why::Replaced
+            } else {
+                Why::ChangedHere
+            };
+            let to = self.set_aside(&a.place, &a.path, &dest, why)?;
+            // Work done on the laptop is remembered, to be offered to the
+            // desktop.
+            let stat = Stat::of(&m);
+            let settled = self
+                .record
+                .get(&key, &a.path)
+                .is_some_and(|s| s.settled == Some(stat));
+            if !ours && !settled && !self.record.is_own(&key, &a.path) {
+                let kept = self.places.kept();
+                if let Some(at) = to.and_then(|t| relative(&kept, &t)) {
+                    let aside = Aside {
+                        place: a.place.clone(),
+                        path: a.path.clone(),
+                        at: at.clone(),
+                        stat,
+                    };
+                    self.record.note(&key, &at, Note::Aside(aside))?;
+                }
+            }
         }
         a.file = None;
         if let Err(e) = fs::rename(&a.part, &dest) {
@@ -463,6 +673,7 @@ impl Vault {
             mtime: a.stat.mtime,
             hash: got,
             here,
+            settled: None,
         };
         Ok(self.record.set(&key, &a.path, Some(s))?)
     }
@@ -501,63 +712,32 @@ impl Vault {
                 || scan::hash_file(file, &mut || {}).ok().as_ref() == Some(&s.hash))
     }
 
-    fn set_aside(&self, place: &Place, path: &str, file: &Path, why: Why) -> io::Result<()> {
-        let day = (self.today)().format("%Y-%m-%d").to_string();
-        let kept = self.places.kept();
-        let base = match why {
-            Why::ChangedHere => kept.join(CHANGED),
-            _ => kept.join(OLD),
-        }
-        .join(day);
-        let base = match place {
-            Place::Home(p) | Place::Elsewhere(p) => full(&base, p),
-            p => base.join(p.label()),
+    fn set_aside(
+        &self,
+        place: &Place,
+        path: &str,
+        file: &Path,
+        why: Why,
+    ) -> io::Result<Option<PathBuf>> {
+        let shelf = match why {
+            Why::ChangedHere => CHANGED,
+            _ => OLD,
         };
-        let first = full(&base, path);
+        let shelf = self.places.kept().join(shelf);
         // A file saved over and over is kept once a day, as it was first
         // thing; deleted files and the laptop's own are always kept.
-        if why == Why::Replaced && first.exists() {
-            return fs::remove_file(file).or_else(|_| {
-                make_writable(file);
-                fs::remove_file(file)
-            });
-        }
-        let mut to = first.clone();
-        let mut n = 2;
-        while to.exists() {
-            to = numbered(&first, n);
-            n += 1;
-        }
-        if let Some(d) = to.parent() {
-            fs::create_dir_all(d)?;
-        }
-        match fs::rename(file, &to) {
-            // The kept files are on another drive from this folder.
-            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-                fs::copy(file, &to)?;
-                fs::remove_file(file)
-            }
-            r => r,
-        }
-    }
-
-    fn old_days(&self) -> Vec<(NaiveDate, PathBuf)> {
-        let Ok(entries) = fs::read_dir(self.places.kept().join(OLD)) else {
-            return Vec::new();
-        };
-        let mut days: Vec<_> = entries
-            .flatten()
-            .filter_map(|e| {
-                let d = NaiveDate::parse_from_str(e.file_name().to_str()?, "%Y-%m-%d").ok()?;
-                Some((d, e.path()))
-            })
-            .collect();
-        days.sort();
-        days
+        keep(
+            &shelf,
+            (self.today)(),
+            place,
+            path,
+            file,
+            why == Why::Replaced,
+        )
     }
 
     fn drop_oldest_day(&self) -> bool {
-        match self.old_days().first() {
+        match days(&self.places.kept().join(OLD)).first() {
             Some((_, p)) => remove_tree(p),
             None => false,
         }
@@ -565,13 +745,95 @@ impl Vault {
 
     /// Clears old versions past their time.
     pub fn tidy(&self) {
-        let limit = (self.today)() - chrono::Duration::days(KEEP_DAYS);
-        for (d, p) in self.old_days() {
-            if d < limit {
-                remove_tree(&p);
-            }
+        clear_old(&self.places.kept().join(OLD), (self.today)());
+    }
+}
+
+/// Moves `file` onto a shelf of the kept files, under the day and its
+/// folder. With `once`, a second version in a day is let go instead. Says
+/// where it went.
+pub fn keep(
+    shelf: &Path,
+    day: NaiveDate,
+    place: &Place,
+    path: &str,
+    file: &Path,
+    once: bool,
+) -> io::Result<Option<PathBuf>> {
+    let base = shelf.join(day.format("%Y-%m-%d").to_string());
+    let base = match place {
+        Place::Home(p) | Place::Elsewhere(p) => full(&base, p),
+        p => base.join(p.label()),
+    };
+    let first = full(&base, path);
+    if once && first.exists() {
+        fs::remove_file(file).or_else(|_| {
+            make_writable(file);
+            fs::remove_file(file)
+        })?;
+        return Ok(None);
+    }
+    let to = free_name(&first);
+    if let Some(d) = to.parent() {
+        fs::create_dir_all(d)?;
+    }
+    match fs::rename(file, &to) {
+        // The kept files are on another drive from this folder.
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+            fs::copy(file, &to)?;
+            fs::remove_file(file)?;
+        }
+        r => r?,
+    }
+    Ok(Some(to))
+}
+
+/// The days on a shelf, oldest first.
+fn days(shelf: &Path) -> Vec<(NaiveDate, PathBuf)> {
+    let Ok(entries) = fs::read_dir(shelf) else {
+        return Vec::new();
+    };
+    let mut days: Vec<_> = entries
+        .flatten()
+        .filter_map(|e| {
+            let d = NaiveDate::parse_from_str(e.file_name().to_str()?, "%Y-%m-%d").ok()?;
+            Some((d, e.path()))
+        })
+        .collect();
+    days.sort();
+    days
+}
+
+/// Clears days past their time from a shelf.
+pub fn clear_old(shelf: &Path, today: NaiveDate) {
+    let limit = today - chrono::Duration::days(KEEP_DAYS);
+    for (d, p) in days(shelf) {
+        if d < limit {
+            remove_tree(&p);
         }
     }
+}
+
+/// `p`, or `p (2)` and so on if that's taken.
+pub fn free_name(p: &Path) -> PathBuf {
+    let mut to = p.to_path_buf();
+    let mut n = 2;
+    while to.exists() {
+        to = numbered(p, n);
+        n += 1;
+    }
+    to
+}
+
+/// `file`'s path from `root`, with `/` between its parts.
+fn relative(root: &Path, file: &Path) -> Option<String> {
+    let parts: Option<Vec<&str>> = file
+        .strip_prefix(root)
+        .ok()?
+        .components()
+        .map(|c| c.as_os_str().to_str())
+        .collect();
+    Some(parts?.join("/"))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

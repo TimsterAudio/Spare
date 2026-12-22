@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bring::Item;
+use crate::proto::Place;
 use crate::secure;
 use crate::sender::{Folder, Report};
 
@@ -37,6 +39,20 @@ pub struct Config {
     pub last: Option<i64>,
     /// How it went.
     pub report: Report,
+    /// Files to bring back from the laptop, once it's there.
+    pub bring: Vec<Item>,
+    /// Files not wanted back, for the laptop to be told of.
+    pub leave: Vec<Item>,
+    /// When files last came back, and how many.
+    pub brought: Option<(i64, u64)>,
+    /// What the laptop held already when a new main computer was paired with
+    /// it: each place, its files and bytes.
+    pub holding: Vec<(Place, u64, u64)>,
+    /// Everything is being put back on this computer. No backup runs until
+    /// it's done, or what's still missing would look deleted.
+    pub restoring: bool,
+    /// The laptop is to forget what it was sent before.
+    pub afresh: bool,
     /// The days a backup ran, `YYYY-MM-DD`, newest last.
     pub days: Vec<String>,
     /// The version of the program that's been installed.

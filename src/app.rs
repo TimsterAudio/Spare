@@ -30,6 +30,10 @@ pub type Sizes = Arc<Mutex<HashMap<PathBuf, Option<(u64, u64)>>>>;
 pub enum Sure {
     Pair,
     Leave,
+    /// Bringing back a suspicious number of files.
+    Bring,
+    /// Not putting an old computer's files on this one.
+    Afresh,
 }
 
 pub struct App {
@@ -58,6 +62,10 @@ pub struct App {
     leaving: bool,
     /// When the window last came up by itself about trouble.
     raised: Option<Instant>,
+    /// Which files are on offer is being shown.
+    pub show_offer: bool,
+    /// How many files were on offer when the window last came up about it.
+    offered: usize,
 }
 
 impl App {
@@ -123,6 +131,8 @@ impl App {
             hide_first: quiet,
             leaving: false,
             raised: None,
+            show_offer: false,
+            offered: 0,
         }
     }
 
@@ -225,6 +235,14 @@ impl eframe::App for App {
         {
             self.raised = Some(Instant::now());
             self.show(ctx);
+        }
+        // Work waiting on the laptop is asked about as soon as it's found.
+        let n = s.config.report.offer.len();
+        if n > self.offered && s.progress.is_none() {
+            self.show(ctx);
+        }
+        if s.progress.is_none() {
+            self.offered = n;
         }
         // "10 minutes ago" moves on by itself.
         ctx.request_repaint_after(Duration::from_secs(20));

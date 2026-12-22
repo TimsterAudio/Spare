@@ -10,7 +10,8 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::proto::{Ask, Entry, Held, Place, Reply, BIG, VERSION};
+use crate::bring::{Item, Kind as Made};
+use crate::proto::{Ask, Entry, Held, Loose, Place, Reply, BIG, VERSION};
 use crate::receiver::TICK;
 use crate::scan::{self, fold, full, Stat};
 use crate::secure::{Link, Message, CHUNK};
@@ -65,7 +66,7 @@ pub struct Report {
     pub deleted: u64,
     /// Open in a program, or being saved just then: they go next time.
     pub waiting: Vec<String>,
-    /// Changed on the laptop and not here, so left as they are.
+    /// Changed on the laptop and not here, and settled to stay so.
     pub left_alone: u64,
     /// Only in OneDrive's cloud, not on this computer.
     pub online_only: u64,
@@ -73,6 +74,9 @@ pub struct Report {
     pub problems: Vec<String>,
     /// Bytes that didn't fit on the laptop.
     pub no_room_for: u64,
+    /// Files made or changed on the laptop, waiting for a word on whether to
+    /// bring them back.
+    pub offer: Vec<Item>,
 }
 
 impl Report {
@@ -86,6 +90,14 @@ pub enum Progress {
     /// Looking for changes in a folder.
     Checking(String),
     Copying {
+        name: String,
+        files: u64,
+        of_files: u64,
+        bytes: u64,
+        of_bytes: u64,
+    },
+    /// Files coming back from the laptop.
+    Bringing {
         name: String,
         files: u64,
         of_files: u64,
@@ -119,7 +131,7 @@ pub struct Welcome {
     pub free: u64,
 }
 
-fn answer(link: &mut Link) -> io::Result<Reply> {
+pub(crate) fn answer(link: &mut Link) -> io::Result<Reply> {
     loop {
         match link.hear::<Reply>()? {
             Message::Text(Reply::Busy) => {}
@@ -129,7 +141,7 @@ fn answer(link: &mut Link) -> io::Result<Reply> {
     }
 }
 
-fn odd<T>(_: Reply) -> Result<T, Stop> {
+pub(crate) fn odd<T>(_: Reply) -> Result<T, Stop> {
     Err(Stop::Lost(io::Error::other(
         "an answer that makes no sense",
     )))
@@ -235,8 +247,8 @@ impl Sender<'_> {
             up.of += files.len();
             let mut there: HashMap<String, Entry> =
                 files.into_iter().map(|e| (fold(&e.path), e)).collect();
-            let loose: HashMap<String, u64> =
-                loose.into_iter().map(|(p, s)| (fold(&p), s)).collect();
+            let mut loose: HashMap<String, Loose> =
+                loose.into_iter().map(|l| (fold(&l.path), l)).collect();
 
             for (path, stat) in &here.files {
                 report.files += 1;
@@ -247,7 +259,17 @@ impl Sender<'_> {
                         match e.held {
                             Held::Same if same => continue,
                             Held::Changed if same => {
-                                report.left_alone += 1;
+                                match e.worked_on {
+                                    Some(now) => report.offer.push(Item {
+                                        place: f.place.clone(),
+                                        path: path.clone(),
+                                        stat: now,
+                                        kind: Made::Changed,
+                                        base: Some(*stat),
+                                        aside: None,
+                                    }),
+                                    None => report.left_alone += 1,
+                                }
                                 continue;
                             }
                             Held::Missing => Kind::Send { unless: None },
@@ -260,7 +282,12 @@ impl Sender<'_> {
                             }
                         }
                     }
-                    None if loose.get(&fold(path)) == Some(&stat.size) => Kind::Compare,
+                    None if loose
+                        .remove(&fold(path))
+                        .is_some_and(|l| l.stat.size == stat.size) =>
+                    {
+                        Kind::Compare
+                    }
                     None => Kind::Send { unless: None },
                 };
                 if (0..SETTLE_MS).contains(&(crate::now_ms() - stat.mtime)) {
@@ -273,6 +300,16 @@ impl Sender<'_> {
                     path: path.clone(),
                     stat: *stat,
                     kind,
+                });
+            }
+            for l in loose.into_values().filter(|l| l.new && here.knows(&l.path)) {
+                report.offer.push(Item {
+                    place: f.place.clone(),
+                    path: l.path,
+                    stat: l.stat,
+                    kind: Made::New,
+                    base: None,
+                    aside: None,
                 });
             }
             for e in there.into_values() {
@@ -305,6 +342,23 @@ impl Sender<'_> {
         // Small files first: years of letters are safe before the first film.
         jobs.sort_by_key(|j| j.stat.size);
         self.copy(jobs, &mut report)?;
+
+        self.link.send(&Ask::Asides)?;
+        match answer(self.link)? {
+            Reply::Asides(a) => report.offer.extend(
+                a.into_iter()
+                    .filter(|a| folders.iter().any(|f| f.place == a.place))
+                    .map(|a| Item {
+                        place: a.place,
+                        path: a.path,
+                        stat: a.stat,
+                        kind: Made::Both,
+                        base: None,
+                        aside: Some(a.at),
+                    }),
+            ),
+            r => return odd(r),
+        }
 
         self.link.send(&Ask::Finish {
             complete: report.is_complete(),

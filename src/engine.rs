@@ -9,11 +9,13 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender as Tx};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::bring::{self, Bringer, Brought, Item, Kind};
 use crate::config::{computer_name, Config, Peer, Role};
 use crate::find::{self, Answer, Found};
+use crate::proto::{Ask, Reply};
 use crate::receiver::{self, Event};
-use crate::secure::{self, Wants};
-use crate::sender::{hello, Folder, Progress, Sender, Stop, Upheaval, Welcome};
+use crate::secure::{self, Link, Wants};
+use crate::sender::{answer, hello, odd, Folder, Progress, Sender, Stop, Upheaval, Welcome};
 use crate::vault::{Places, Vault};
 use crate::{now_ms, KEEP_DAYS};
 
@@ -46,6 +48,12 @@ pub struct Snapshot {
     pub trouble: Option<String>,
     /// Free space on the laptop, as last heard.
     pub laptop_free: Option<u64>,
+    /// The laptop is sending files back: how many so far.
+    pub giving: Option<u64>,
+    /// Files worked on at the laptop, yet to go to the main computer.
+    pub to_take_home: usize,
+    /// Files that couldn't be brought back, and why.
+    pub not_brought: Vec<String>,
     /// Pairing: under way, or what went wrong.
     pub pairing: Option<Result<(), String>>,
 }
@@ -85,6 +93,8 @@ struct Shared {
     /// Stops the backup under way.
     cancel: AtomicBool,
     approved: Mutex<Option<Upheaval>>,
+    /// The laptop's files may have changed: count what's to take home.
+    recount: AtomicBool,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -143,6 +153,7 @@ impl Engine {
                 quit: AtomicBool::new(false),
                 cancel: AtomicBool::new(false),
                 approved: Mutex::new(None),
+                recount: AtomicBool::new(true),
                 wake,
             }),
             kick: Mutex::new(None),
@@ -219,6 +230,65 @@ impl Engine {
     pub fn approve(&self) {
         *self.s.approved.lock().unwrap() = self.s.snap().upheaval;
         self.back_up_now();
+    }
+
+    /// Says yes to bringing back what's on offer. It's done as soon as the
+    /// laptop is there.
+    pub fn bring_back(&self) {
+        self.s.change(|s| s.not_brought.clear());
+        self.s.settle(|c| {
+            let mut o = std::mem::take(&mut c.report.offer);
+            c.bring.append(&mut o);
+        });
+        self.back_up_now();
+    }
+
+    /// Says no: those versions stay on the laptop, and aren't offered again.
+    pub fn leave_there(&self) {
+        self.s.settle(|c| {
+            let mut o = std::mem::take(&mut c.report.offer);
+            c.leave.append(&mut o);
+        });
+        self.kick(Kick::Now);
+    }
+
+    /// Puts everything the laptop holds on this computer.
+    pub fn restore(&self) {
+        let places = self.s.places.clone();
+        self.s.settle(|c| {
+            c.folders = std::mem::take(&mut c.holding)
+                .into_iter()
+                .filter_map(|(place, _, _)| {
+                    let path = places.resolve(&place).ok()?;
+                    // Not there yet on a new computer, perhaps.
+                    let _ = std::fs::create_dir_all(&path);
+                    Some(Folder { place, path })
+                })
+                .collect();
+            c.restoring = true;
+        });
+        self.back_up_now();
+    }
+
+    /// Stops waiting for files that won't come back.
+    pub fn enough(&self) {
+        // What didn't come is to stay on the laptop, not be taken as deleted,
+        // so both of these change at once.
+        self.s.settle(|c| {
+            c.restoring = false;
+            c.afresh = true;
+        });
+        self.s.change(|s| s.not_brought.clear());
+        self.back_up_now();
+    }
+
+    /// Starts afresh with a laptop that holds another computer's files. They
+    /// stay on it.
+    pub fn start_afresh(&self) {
+        self.s.settle(|c| {
+            c.holding.clear();
+            c.afresh = true;
+        });
     }
 
     pub fn set_folders(&self, folders: Vec<Folder>) {
@@ -302,12 +372,25 @@ fn pair(s: &Shared, addr: &str, code: &str) -> Result<(), String> {
         }
     })?;
     let w = hello(&mut link, &computer_name()).map_err(|e| said(&e))?;
+    // A new main computer, and a laptop with files from before?
+    let holding = if s.snap().config.last.is_none() {
+        link.send(&Ask::Holding).map_err(|e| said(&e.into()))?;
+        match answer(&mut link).map_err(|e| said(&e.into()))? {
+            Reply::Holding(h) if h.iter().any(|(_, n, _)| *n > 0) => h,
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
     let peer = Peer {
         name: w.name,
         key: link.peer().to_vec(),
         addr: at,
     };
-    s.settle(|c| c.peer = Some(peer));
+    s.settle(|c| {
+        c.peer = Some(peer);
+        c.holding = holding;
+    });
     s.change(|snap| {
         snap.laptop_free = Some(w.free);
         snap.around = true;
@@ -404,8 +487,8 @@ fn main_loop(s: &Shared, rx: &mpsc::Receiver<Kick>) {
         let r = back_up(s, &at, &peer, &folders);
         drop(awake);
         match r {
-            Ok(()) => {
-                next = Some(Instant::now() + EVERY);
+            Ok(done) => {
+                next = Some(Instant::now() + if done { EVERY } else { AGAIN });
                 *s.approved.lock().unwrap() = None;
             }
             Err(Stop::Upheaval(u)) => {
@@ -422,22 +505,86 @@ fn main_loop(s: &Shared, rx: &mpsc::Receiver<Kick>) {
     }
 }
 
-fn back_up(s: &Shared, at: &str, peer: &Peer, folders: &[Folder]) -> Result<(), Stop> {
-    let keys = s.snap().config.keys();
+/// One visit to the laptop. `Ok(false)` means there's more to do soon.
+fn back_up(s: &Shared, at: &str, peer: &Peer, folders: &[Folder]) -> Result<bool, Stop> {
+    let c = s.snap().config.clone();
     let sock = connect(at, s.port)?;
-    let mut link = secure::talk_as_desktop(sock, &keys, &peer.key)?;
+    let mut link = secure::talk_as_desktop(sock, &c.keys(), &peer.key)?;
     let Welcome { name, free } = hello(&mut link, &computer_name())?;
     s.change(|snap| {
         snap.laptop_free = Some(free);
         snap.trouble = None;
     });
-    let report = Sender {
+    let mut progress = |p| s.change(|snap| snap.progress = Some(p));
+    let mut bring = |link: &mut Link, items: Vec<Item>| -> Result<Brought, Stop> {
+        let b = Bringer {
+            link,
+            cancel: &s.cancel,
+            progress: &mut progress,
+            kept: s.places.kept(),
+        }
+        .run(folders, items)?;
+        if b.came > 0 {
+            s.settle(|c| {
+                // Several goes in a row count as one.
+                let before = c.brought.filter(|(t, _)| now_ms() - t < 10 * 60_000);
+                c.brought = Some((now_ms(), b.came + before.map_or(0, |(_, n)| n)));
+            });
+        }
+        let why = b.failed.iter().map(|(i, why)| format!("{}: {why}", i.path));
+        let why: Vec<String> = why.collect();
+        s.change(|snap| snap.not_brought.extend(why));
+        Ok(b)
+    };
+
+    if c.afresh {
+        link.send(&Ask::Forget)?;
+        match answer(&mut link)? {
+            Reply::Done => s.settle(|c| c.afresh = false),
+            r => return odd(r),
+        }
+    }
+    if c.restoring {
+        s.change(|snap| snap.not_brought.clear());
+        let items = bring::missing(&mut link, folders)?;
+        if !bring(&mut link, items)?.failed.is_empty() {
+            return Ok(false);
+        }
+        s.settle(|c| c.restoring = false);
+    }
+    if !c.leave.is_empty() {
+        bring::leave(&mut link, &c.leave)?;
+        s.settle(|c| c.leave.clear());
+    }
+    let mut later = Vec::new();
+    let mut soon = false;
+    if !c.bring.is_empty() {
+        s.change(|snap| snap.not_brought.clear());
+        soon = c.bring.iter().any(|i| i.kind == Kind::Both);
+        later = bring(&mut link, c.bring.clone())?.later;
+        s.settle(|c| c.bring.clear());
+    }
+
+    let mut report = Sender {
         link: &mut link,
         cancel: &s.cancel,
         progress: &mut |p| s.change(|snap| snap.progress = Some(p)),
         approved: *s.approved.lock().unwrap(),
     }
     .run(folders)?;
+
+    // Files wanted back that had changed here too: the backup has just set
+    // the laptop's versions aside, so now they can come.
+    let (now, offer) = std::mem::take(&mut report.offer)
+        .into_iter()
+        .partition::<Vec<Item>, _>(|i| {
+            later.iter().any(|l| l.place == i.place && l.path == i.path)
+        });
+    report.offer = offer;
+    if !now.is_empty() {
+        soon = true;
+        bring(&mut link, now)?;
+    }
     s.settle(|c| {
         finished(c);
         c.report = report;
@@ -445,7 +592,7 @@ fn back_up(s: &Shared, at: &str, peer: &Peer, folders: &[Folder]) -> Result<(), 
             p.name = name;
         }
     });
-    Ok(())
+    Ok(!soon)
 }
 
 /// Notes a backup that ran to its end.
@@ -522,6 +669,24 @@ fn laptop_loop(s: &Arc<Shared>) {
         );
     });
 
+    let (s2, v2) = (s.clone(), vault.clone());
+    std::thread::spawn(move || {
+        let mut last = Instant::now();
+        while !s2.quitting() {
+            std::thread::sleep(Duration::from_millis(500));
+            let asked = s2.recount.swap(false, Ordering::Relaxed);
+            if !asked && last.elapsed() < Duration::from_secs(300) {
+                continue;
+            }
+            last = Instant::now();
+            // While a backup is running it can wait.
+            if let Ok(mut v) = v2.try_lock() {
+                let n = v.to_take_home();
+                s2.change(|snap| snap.to_take_home = n);
+            }
+        }
+    });
+
     let wrong = Arc::new(Mutex::new(0u32));
     if tcp.set_nonblocking(true).is_err() {
         return;
@@ -584,7 +749,7 @@ fn take_call(
     // the vault when its silence runs out.
     let mut v = vault.lock().unwrap_or_else(|e| e.into_inner());
     let _awake = Awake::new();
-    let mut n = 0u64;
+    let (mut n, mut sent) = (0u64, 0u64);
     let r = receiver::serve(&mut link, &mut v, &computer_name(), &mut |e| match e {
         Event::Started { name } => {
             if s.snap()
@@ -604,6 +769,10 @@ fn take_call(
             n += 1;
             s.change(|snap| snap.taking = Some(n));
         }
+        Event::Sent => {
+            sent += 1;
+            s.change(|snap| snap.giving = Some(sent));
+        }
         Event::Finished {
             files,
             bytes,
@@ -614,7 +783,11 @@ fn take_call(
             c.report.bytes = bytes;
         }),
     });
-    s.change(|snap| snap.taking = None);
+    s.change(|snap| {
+        snap.taking = None;
+        snap.giving = None;
+    });
+    s.recount.store(true, Ordering::Relaxed);
     r
 }
 
@@ -755,9 +928,71 @@ impl Snapshot {
                     ),
                 )
             }
+            Some(Progress::Bringing {
+                files: n,
+                of_files,
+                bytes,
+                of_bytes,
+                ..
+            }) => {
+                return s(
+                    Health::Busy,
+                    if c.restoring {
+                        "Putting your files back"
+                    } else {
+                        "Bringing files back"
+                    },
+                    format!(
+                        "{} of {} · {} of {}",
+                        count(*n),
+                        files(*of_files),
+                        size(*bytes),
+                        size(*of_bytes)
+                    ),
+                )
+            }
             None => {}
         }
         let name = self.peer_name();
+        if c.restoring {
+            let n = self.not_brought.len() as u64;
+            return match (n, &self.trouble, self.around) {
+                (0, None, true) => s(
+                    Health::Busy,
+                    "About to put your files back",
+                    format!("Connecting to {name}"),
+                ),
+                (0, t, _) => s(
+                    Health::Notice,
+                    "Your files aren't all back yet",
+                    t.clone().unwrap_or_else(|| {
+                        format!("Turn on {name} and connect it to the same network. It carries on by itself.")
+                    }),
+                ),
+                _ => s(
+                    Health::Notice,
+                    "Your files aren't all back yet",
+                    format!("{} couldn't be put back. Spare keeps trying, and backups wait until it's done.", files(n)),
+                ),
+            };
+        }
+        if !c.bring.is_empty() && self.around && self.trouble.is_none() {
+            return s(
+                Health::Busy,
+                "Bringing files back",
+                format!("Connecting to {name}"),
+            );
+        }
+        if !c.bring.is_empty() {
+            return s(
+                Health::Notice,
+                "Turn on the laptop",
+                format!(
+                    "{} will come back as soon as {name} is on, on the same network.",
+                    files(c.bring.len() as u64)
+                ),
+            );
+        }
         let Some(last) = c.last else {
             return match (&self.trouble, self.around) {
                 (Some(t), _) => s(Health::Notice, "The first backup isn't done yet", t.clone()),
@@ -798,6 +1033,17 @@ impl Snapshot {
                 format!(
                     "{} didn't fit. Free some space on {name}, or protect fewer folders.",
                     size(r.no_room_for)
+                ),
+            );
+        }
+        if !r.offer.is_empty() {
+            let n = r.offer.len() as u64;
+            return s(
+                Health::Notice,
+                &format!("You worked on {} on the laptop", files(n)),
+                format!(
+                    "Bring {} back to this computer?",
+                    if n == 1 { "it" } else { "them" }
                 ),
             );
         }
@@ -843,6 +1089,16 @@ impl Snapshot {
                 ),
             );
         }
+        if let Some(n) = self.giving {
+            return s(
+                Health::Busy,
+                "Sending files back",
+                format!(
+                    "{} so far to {name}. Please leave this laptop on.",
+                    files(n)
+                ),
+            );
+        }
         match c.last {
             None => s(
                 Health::Notice,
@@ -863,6 +1119,18 @@ impl Snapshot {
                 format!("Last backup {}, from {name}.", ago(l, now)),
             ),
         }
+    }
+
+    /// Too many files on offer to be one person's work away from home.
+    pub fn is_a_lot(&self) -> bool {
+        let r = &self.config.report;
+        let changed = r.offer.iter().filter(|i| i.kind != Kind::New).count() as u64;
+        changed >= 40 && changed * 4 >= r.files
+    }
+
+    /// The laptop's copy is fresh enough to take away and work on.
+    pub fn is_ready_to_travel(&self, now: i64) -> bool {
+        self.taking.is_none() && self.config.last.is_some_and(|l| now - l < 2 * 60 * 60_000)
     }
 
     /// The days a backup ran.
