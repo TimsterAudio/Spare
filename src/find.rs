@@ -34,13 +34,28 @@ pub struct Answer {
 
 /// This computer's addresses on local networks.
 pub fn own_addresses() -> Vec<Ipv4Addr> {
-    if_addrs::get_if_addrs()
+    let useful = |ip| match ip {
+        IpAddr::V4(a) if !a.is_loopback() && !a.is_link_local() && !a.is_unspecified() => Some(a),
+        _ => None,
+    };
+    let all: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|i| match i.ip() {
-            IpAddr::V4(a) if !a.is_loopback() && !a.is_link_local() => Some(a),
-            _ => None,
+        .filter_map(|i| useful(i.ip()))
+        .collect();
+    if !all.is_empty() {
+        return all;
+    }
+    // Ask which address would be used to reach the outside. Connecting a UDP
+    // socket sends nothing.
+    UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .and_then(|s| {
+            s.connect((Ipv4Addr::new(192, 0, 2, 1), 9))?;
+            s.local_addr()
         })
+        .ok()
+        .and_then(|a| useful(a.ip()))
+        .into_iter()
         .collect()
 }
 

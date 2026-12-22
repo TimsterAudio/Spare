@@ -19,6 +19,8 @@ struct Pair {
     desktop: TempDir,
     laptop: TempDir,
     approved: Option<Upheaval>,
+    /// Cuts the connection once the desktop has sent this much.
+    cut_after: Option<u64>,
 }
 
 impl Pair {
@@ -27,6 +29,7 @@ impl Pair {
             desktop: TempDir::new().unwrap(),
             laptop: TempDir::new().unwrap(),
             approved: None,
+            cut_after: None,
         }
     }
 
@@ -50,7 +53,20 @@ impl Pair {
 
     fn run_with(&self, folders: &[Folder]) -> Result<Report, Stop> {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap();
+        let mut addr = l.local_addr().unwrap();
+        if let Some(limit) = self.cut_after {
+            let wire = TcpListener::bind("127.0.0.1:0").unwrap();
+            let laptop = std::mem::replace(&mut addr, wire.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let mut a = wire.accept().unwrap().0;
+                let mut b = TcpStream::connect(laptop).unwrap();
+                let (mut a2, mut b2) = (a.try_clone().unwrap(), b.try_clone().unwrap());
+                std::thread::spawn(move || std::io::copy(&mut b2, &mut a2));
+                let _ = std::io::copy(&mut std::io::Read::take(&mut a, limit), &mut b);
+                let _ = a.shutdown(std::net::Shutdown::Both);
+                let _ = b.shutdown(std::net::Shutdown::Both);
+            });
+        }
         let (dk, lk) = (secure::new_keys(), secure::new_keys());
         let (dpub, lpub) = (dk.public.clone(), lk.public.clone());
         let home = self.laptop.path().to_path_buf();
@@ -152,7 +168,11 @@ fn copies_everything_then_only_changes() {
     let names: Vec<&str> = kept.keys().map(|k| k.split_once('/').unwrap().1).collect();
     assert_eq!(
         names,
-        ["Documents/letter.txt", "Documents/tax/2025/return.pdf", "My photos/film.mp4"]
+        [
+            "Documents/letter.txt",
+            "Documents/tax/2025/return.pdf",
+            "My photos/film.mp4"
+        ]
     );
 }
 
@@ -190,7 +210,10 @@ fn work_on_the_laptop_is_left_alone() {
     let r = p.run().unwrap();
     // The missing one is put back; the changed one stays.
     assert_eq!((r.copied, r.left_alone), (1, 1));
-    assert_eq!(fs::read(p.l("Documents/letter.txt")).unwrap(), b"typed on the laptop");
+    assert_eq!(
+        fs::read(p.l("Documents/letter.txt")).unwrap(),
+        b"typed on the laptop"
+    );
     assert!(p.l("Documents/empty.txt").exists());
 }
 
@@ -198,7 +221,11 @@ fn work_on_the_laptop_is_left_alone() {
 fn an_emptied_or_scrambled_folder_stops_and_asks() {
     let mut p = Pair::new();
     for i in 0..60 {
-        write(p.d(&format!("Documents/{i}.doc")), format!("file {i}"), 1000);
+        write(
+            p.d(&format!("Documents/{i}.doc")),
+            format!("file {i}"),
+            1000,
+        );
     }
     fs::create_dir_all(p.d("My photos")).unwrap();
     p.run().unwrap();
@@ -257,7 +284,11 @@ fn taking_a_folder_off_the_list_leaves_its_copy() {
 fn wait(e: &Engine, what: &str, ok: impl Fn(&spare_core::engine::Snapshot) -> bool) {
     let end = Instant::now() + Duration::from_secs(20);
     while !ok(&e.snapshot()) {
-        assert!(Instant::now() < end, "waiting for {what}: {:#?}", e.snapshot());
+        assert!(
+            Instant::now() < end,
+            "waiting for {what}: {:#?}",
+            e.snapshot()
+        );
         std::thread::sleep(Duration::from_millis(30));
     }
 }
@@ -266,9 +297,19 @@ fn wait(e: &Engine, what: &str, ok: impl Fn(&spare_core::engine::Snapshot) -> bo
 #[test]
 fn two_engines_pair_and_back_up() {
     let p = filled();
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let start = |home: &Path| {
-        Engine::start(home.join("data"), Places::under(home), port, Box::new(|| {})).unwrap()
+        Engine::start(
+            home.join("data"),
+            Places::under(home),
+            port,
+            Box::new(|| {}),
+        )
+        .unwrap()
     };
     let laptop = start(p.laptop.path());
     laptop.choose(Role::Laptop);
@@ -284,19 +325,32 @@ fn two_engines_pair_and_back_up() {
     let wrong = if code == "000000" { "111111" } else { "000000" };
     for _ in 0..3 {
         desktop.pair(at.clone(), wrong.into());
-        wait(&desktop, "a refusal", |s| matches!(&s.pairing, Some(Err(e)) if e.contains("code")));
+        wait(
+            &desktop,
+            "a refusal",
+            |s| matches!(&s.pairing, Some(Err(e)) if e.contains("code")),
+        );
     }
-    wait(&laptop, "a new code", |s| s.code.as_ref().is_some_and(|c| *c != code));
+    wait(&laptop, "a new code", |s| {
+        s.code.as_ref().is_some_and(|c| *c != code)
+    });
 
     desktop.pair(at, laptop.snapshot().code.unwrap());
     wait(&desktop, "pairing", |s| s.config.peer.is_some());
-    wait(&laptop, "pairing", |s| s.config.peer.is_some() && s.code.is_none());
+    wait(&laptop, "pairing", |s| {
+        s.config.peer.is_some() && s.code.is_none()
+    });
 
     desktop.set_folders(p.folders());
     wait(&desktop, "a backup", |s| s.config.last.is_some());
     let s = desktop.snapshot().standing(spare_core::now_ms());
-    assert_eq!((s.health, s.headline.as_str()), (Health::Good, "Everything is backed up"));
-    wait(&laptop, "the end", |s| s.config.last.is_some() && s.taking.is_none());
+    assert_eq!(
+        (s.health, s.headline.as_str()),
+        (Health::Good, "Everything is backed up")
+    );
+    wait(&laptop, "the end", |s| {
+        s.config.last.is_some() && s.taking.is_none()
+    });
     p.same();
 
     // Both remember each other after a restart, and it runs by itself.
@@ -311,4 +365,28 @@ fn two_engines_pair_and_back_up() {
         assert!(Instant::now() < end, "no backup after a restart");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The laptop goes to sleep halfway through a film, and comes back.
+#[test]
+fn a_laptop_that_vanishes_midway_catches_up() {
+    let mut p = filled();
+    p.run().unwrap();
+    let film: Vec<u8> = (0..12_000_000u32).map(|i| (i * 13 % 251) as u8).collect();
+    let old = fs::read(p.l("My photos/film.mp4")).unwrap();
+    write(p.d("My photos/film.mp4"), &film, 900);
+    write(p.d("Documents/small.txt"), "small goes first", 900);
+
+    p.cut_after = Some(6_000_000);
+    let Err(Stop::Lost(_)) = p.run() else {
+        panic!("the wire should have been cut")
+    };
+    // The small file made it; the old film is whole and nothing's left over.
+    assert!(p.l("Documents/small.txt").exists());
+    assert_eq!(fs::read(p.l("My photos/film.mp4")).unwrap(), old);
+    assert_eq!(fs::read_dir(p.l("My photos")).unwrap().count(), 2);
+
+    p.cut_after = None;
+    assert_eq!(p.run().unwrap().copied, 1);
+    p.same();
 }

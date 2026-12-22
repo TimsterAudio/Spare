@@ -50,7 +50,7 @@ pub struct Snapshot {
     pub pairing: Option<Result<(), String>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Health {
     Good,
     Busy,
@@ -164,6 +164,23 @@ impl Engine {
     pub fn choose(&self, role: Role) {
         self.s.settle(|c| c.role = Some(role));
         self.work(role);
+    }
+
+    /// Chooses, leaving the work to the copy that's about to take over.
+    pub fn choose_only(&self, role: Role) {
+        self.s.settle(|c| c.role = Some(role));
+    }
+
+    /// The firewall has been seen to: start listening.
+    pub fn let_in(&self) {
+        self.s.settle(|c| c.let_in = true);
+    }
+
+    /// Forgets everything about this computer's part in Spare. No files are
+    /// touched.
+    pub fn forget_all(&self) {
+        self.stop();
+        self.s.settle(|c| *c = Config::default());
     }
 
     pub fn note_installed(&self, version: &str) {
@@ -362,13 +379,11 @@ fn main_loop(s: &Shared, rx: &mpsc::Receiver<Kick>) {
             continue;
         }
         let mut at = seen.map(|f| f.addr.to_string());
-        let due = wanted || next.is_none_or(|t| Instant::now() >= t) || (at.is_some() && !was_around);
+        let due =
+            wanted || next.is_none_or(|t| Instant::now() >= t) || (at.is_some() && !was_around);
         if at.is_none() && due {
             // Some networks don't pass calls on: knock where it last was.
-            at = peer
-                .addr
-                .clone()
-                .filter(|a| connect(a, s.port).is_ok());
+            at = peer.addr.clone().filter(|a| connect(a, s.port).is_ok());
         }
         s.change(|snap| snap.around = at.is_some());
         let Some(at) = at else { continue };
@@ -447,6 +462,12 @@ fn finished(c: &mut Config) {
 // ---------------------------------------------------------------- laptop
 
 fn laptop_loop(s: &Arc<Shared>) {
+    while !s.snap().config.may_listen() {
+        if s.quitting() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
     s.change(|snap| {
         if snap.config.peer.is_none() {
             snap.code = Some(secure::new_code());
@@ -564,10 +585,14 @@ fn take_call(
     let mut v = vault.lock().unwrap_or_else(|e| e.into_inner());
     let _awake = Awake::new();
     let mut n = 0u64;
-    let mut shown = Instant::now();
     let r = receiver::serve(&mut link, &mut v, &computer_name(), &mut |e| match e {
         Event::Started { name } => {
-            if s.snap().config.peer.as_ref().is_some_and(|p| p.name != name) {
+            if s.snap()
+                .config
+                .peer
+                .as_ref()
+                .is_some_and(|p| p.name != name)
+            {
                 s.settle(|c| {
                     if let Some(p) = &mut c.peer {
                         p.name = name;
@@ -577,10 +602,7 @@ fn take_call(
         }
         Event::Copied { .. } => {
             n += 1;
-            if n == 1 || shown.elapsed().as_millis() > 200 {
-                shown = Instant::now();
-                s.change(|snap| snap.taking = Some(n));
-            }
+            s.change(|snap| snap.taking = Some(n));
         }
         Event::Finished {
             files,
@@ -708,7 +730,11 @@ impl Snapshot {
         }
         match &self.progress {
             Some(Progress::Checking(f)) => {
-                return s(Health::Busy, "Checking for changes", format!("Looking in {f}"))
+                return s(
+                    Health::Busy,
+                    "Checking for changes",
+                    format!("Looking in {f}"),
+                )
             }
             Some(Progress::Copying {
                 files: n,
@@ -746,9 +772,17 @@ impl Snapshot {
         let when = ago(last, now);
         let days = (now - last) / DAY;
         if days >= 3 {
-            let health = if days >= 14 { Health::Bad } else { Health::Notice };
+            let health = if days >= 14 {
+                Health::Bad
+            } else {
+                Health::Notice
+            };
             if let (Some(t), true) = (&self.trouble, self.around) {
-                return s(health, "The backup isn't finishing", format!("Last backup {when}. {t}"));
+                return s(
+                    health,
+                    "The backup isn't finishing",
+                    format!("Last backup {when}. {t}"),
+                );
             }
             return s(
                 health,
@@ -761,7 +795,10 @@ impl Snapshot {
             return s(
                 Health::Bad,
                 "The laptop is full",
-                format!("{} didn't fit. Free some space on {name}, or protect fewer folders.", size(r.no_room_for)),
+                format!(
+                    "{} didn't fit. Free some space on {name}, or protect fewer folders.",
+                    size(r.no_room_for)
+                ),
             );
         }
         if !r.problems.is_empty() {
@@ -800,7 +837,10 @@ impl Snapshot {
             return s(
                 Health::Busy,
                 "Taking a backup",
-                format!("{} so far from {name}. Please leave this laptop on.", files(n)),
+                format!(
+                    "{} so far from {name}. Please leave this laptop on.",
+                    files(n)
+                ),
             );
         }
         match c.last {
@@ -812,7 +852,10 @@ impl Snapshot {
             Some(l) if (now - l) / DAY >= 14 => s(
                 Health::Notice,
                 "No backup for a while",
-                format!("Last backup {}. Turn on {name}, on the same network.", ago(l, now)),
+                format!(
+                    "Last backup {}. Turn on {name}, on the same network.",
+                    ago(l, now)
+                ),
             ),
             Some(l) => s(
                 Health::Good,

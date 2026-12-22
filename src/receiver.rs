@@ -15,9 +15,17 @@ pub const TICK: Duration = Duration::from_secs(5);
 /// What happened, for the laptop's window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    Started { name: String },
-    Copied { path: String },
-    Finished { complete: bool, files: u64, bytes: u64 },
+    Started {
+        name: String,
+    },
+    Copied {
+        path: String,
+    },
+    Finished {
+        complete: bool,
+        files: u64,
+        bytes: u64,
+    },
 }
 
 /// Serves one connection until the desktop hangs up.
@@ -29,7 +37,7 @@ pub fn serve(
 ) -> io::Result<()> {
     let mut arriving: Option<Result<Arriving, Refused>> = None;
     loop {
-        let ask = match link.next::<Ask>() {
+        let ask = match link.hear::<Ask>() {
             Ok(Message::Text(a)) => a,
             Ok(Message::Data(b)) => {
                 // Once a file has failed, the rest of it is let go by.

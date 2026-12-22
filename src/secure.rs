@@ -238,7 +238,10 @@ pub struct Link {
 
 impl Link {
     fn new(s: TcpStream, h: HandshakeState) -> io::Result<Self> {
-        let peer = h.get_remote_static().map(<[u8]>::to_vec).unwrap_or_default();
+        let peer = h
+            .get_remote_static()
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default();
         Ok(Self {
             r: BufReader::with_capacity(256 * 1024, s.try_clone()?),
             w: BufWriter::with_capacity(256 * 1024, s),
@@ -270,7 +273,11 @@ impl Link {
         let b = serde_json::to_vec(m).map_err(other)?;
         let mut parts = b.chunks(CHUNK).peekable();
         while let Some(p) = parts.next() {
-            let kind = if parts.peek().is_some() { TEXT_MORE } else { TEXT };
+            let kind = if parts.peek().is_some() {
+                TEXT_MORE
+            } else {
+                TEXT
+            };
             self.put(kind, p)?;
         }
         Ok(())
@@ -290,7 +297,7 @@ impl Link {
         self.flush()
     }
 
-    pub fn next<T: DeserializeOwned>(&mut self) -> io::Result<Message<T>> {
+    pub fn hear<T: DeserializeOwned>(&mut self) -> io::Result<Message<T>> {
         let mut text = Vec::new();
         loop {
             let mut n = [0u8; 2];
@@ -368,10 +375,10 @@ mod tests {
                 greet(&mut b).unwrap();
                 let mut l = talk_as_laptop(b, &lk2, &dpub)?;
                 // A long message, in several parts, and some data.
-                let Message::Text::<String>(m) = l.next()? else {
+                let Message::Text::<String>(m) = l.hear()? else {
                     panic!()
                 };
-                let Message::Data::<String>(d) = l.next()? else {
+                let Message::Data::<String>(d) = l.hear()? else {
                     panic!()
                 };
                 l.send(&(m.len(), d.len()))?;
@@ -383,7 +390,7 @@ mod tests {
                 l.text(&"x".repeat(200_000)).unwrap();
                 l.data(&[7; CHUNK]).unwrap();
                 l.flush().unwrap();
-                let Message::Text::<(usize, usize)>(r) = l.next().unwrap() else {
+                let Message::Text::<(usize, usize)>(r) = l.hear().unwrap() else {
                     panic!()
                 };
                 assert_eq!(r, (200_000, CHUNK));

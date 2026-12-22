@@ -1,0 +1,55 @@
+# Checks every push, builds spare.exe, and publishes it on the Releases page:
+# as "Latest build" for main, or a named release for a tag such as v0.2.0.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spare.exe
+          path: target/release/spare.exe
+
+  release:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    env:
+      NAMED: ${{ startsWith(github.ref, 'refs/tags/') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Move the latest-build tag to this commit
+        if: env.NAMED == 'false'
+        run: |
+          git tag -f latest-build
+          git push -f origin latest-build
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.NAMED == 'true' && github.ref_name || 'latest-build' }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ env.NAMED == 'true' && format('Spare {0}', github.ref_name) || 'Latest build' }}
+          prerelease: ${{ env.NAMED != 'true' }}
+          files: dist/*

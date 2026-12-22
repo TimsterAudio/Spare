@@ -33,9 +33,7 @@ impl Place {
             Place::Music => "Music".into(),
             Place::Videos => "Videos".into(),
             Place::Downloads => "Downloads".into(),
-            Place::Home(p) | Place::Elsewhere(p) => {
-                p.rsplit('/').next().unwrap_or(p).to_string()
-            }
+            Place::Home(p) | Place::Elsewhere(p) => p.rsplit('/').next().unwrap_or(p).to_string(),
         }
     }
 
@@ -122,7 +120,11 @@ pub enum Ask {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Reply {
-    Hello { version: u32, name: String, free: u64 },
+    Hello {
+        version: u32,
+        name: String,
+        free: u64,
+    },
     List {
         files: Vec<Entry>,
         /// Files in the folder that didn't come from the desktop: path, size.

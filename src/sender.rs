@@ -121,7 +121,7 @@ pub struct Welcome {
 
 fn answer(link: &mut Link) -> io::Result<Reply> {
     loop {
-        match link.next::<Reply>()? {
+        match link.hear::<Reply>()? {
             Message::Text(Reply::Busy) => {}
             Message::Text(r) => return Ok(r),
             Message::Data(_) => return Err(io::Error::other("an answer that makes no sense")),
@@ -130,7 +130,9 @@ fn answer(link: &mut Link) -> io::Result<Reply> {
 }
 
 fn odd<T>(_: Reply) -> Result<T, Stop> {
-    Err(Stop::Lost(io::Error::other("an answer that makes no sense")))
+    Err(Stop::Lost(io::Error::other(
+        "an answer that makes no sense",
+    )))
 }
 
 pub fn hello(link: &mut Link, name: &str) -> Result<Welcome, Stop> {
@@ -216,16 +218,19 @@ impl Sender<'_> {
             let (files, loose) = match answer(self.link)? {
                 Reply::List { files, loose } => (files, loose),
                 Reply::No(why) => {
-                    report.problems.push(format!("{label}: {why} (on the laptop)"));
+                    report
+                        .problems
+                        .push(format!("{label}: {why} (on the laptop)"));
                     continue;
                 }
                 r => return odd(r),
             };
             report.online_only += here.online_only.len() as u64;
             for u in &here.unread {
-                report
-                    .problems
-                    .push(format!("{label}: {} can't be opened", u.trim_end_matches('/')));
+                report.problems.push(format!(
+                    "{label}: {} can't be opened",
+                    u.trim_end_matches('/')
+                ));
             }
             up.of += files.len();
             let mut there: HashMap<String, Entry> =
@@ -290,7 +295,9 @@ impl Sender<'_> {
             })?;
             match answer(self.link)? {
                 Reply::Done => report.deleted += 1,
-                Reply::No(why) => report.problems.push(format!("{path}: {why} (on the laptop)")),
+                Reply::No(why) => report
+                    .problems
+                    .push(format!("{path}: {why} (on the laptop)")),
                 r => return odd(r),
             }
         }

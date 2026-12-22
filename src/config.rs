@@ -41,6 +41,8 @@ pub struct Config {
     pub days: Vec<String>,
     /// The version of the program that's been installed.
     pub installed: Option<String>,
+    /// Windows' firewall has been asked to let Spare through (the laptop).
+    pub let_in: bool,
 }
 
 /// Where Spare keeps its own files.
@@ -81,6 +83,11 @@ impl Config {
         let tmp = dir.join("spare.json.new");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(tmp, dir.join("spare.json"))
+    }
+
+    /// The laptop can listen without Windows asking about it in its own way.
+    pub fn may_listen(&self) -> bool {
+        self.let_in || !cfg!(windows) || std::env::var_os("SPARE_HOME").is_some()
     }
 
     pub fn keys(&self) -> secure::Keys {

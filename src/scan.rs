@@ -61,7 +61,12 @@ fn is_junk(name: &str) -> bool {
     let n = name.to_lowercase();
     matches!(
         n.as_str(),
-        "desktop.ini" | "thumbs.db" | ".ds_store" | "$recycle.bin" | "system volume information"
+        "spare.lnk"
+            | "desktop.ini"
+            | "thumbs.db"
+            | ".ds_store"
+            | "$recycle.bin"
+            | "system volume information"
     ) || n.starts_with("~$")
         || n.starts_with(".~lock.")
         || n.ends_with(PART)
@@ -97,14 +102,11 @@ impl Scan {
     /// True if `path` is really gone, not just unseen this time.
     pub fn knows(&self, path: &str) -> bool {
         !self.online_only.contains(path)
-            && !self
-                .unread
-                .iter()
-                .any(|u| {
-                    let u = u.trim_end_matches('/');
-                    path.strip_prefix(u)
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-                })
+            && !self.unread.iter().any(|u| {
+                let u = u.trim_end_matches('/');
+                path.strip_prefix(u)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
     }
 }
 

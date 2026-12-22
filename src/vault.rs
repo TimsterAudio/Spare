@@ -285,6 +285,9 @@ pub struct Vault {
     today: fn() -> NaiveDate,
 }
 
+/// Files sent, and the others in the folder (path, size).
+pub type Listing = (Vec<Entry>, Vec<(String, u64)>);
+
 type Tick<'a> = &'a mut dyn FnMut();
 
 impl Vault {
@@ -301,7 +304,7 @@ impl Vault {
     }
 
     /// Everything held for a place, and what else is in its folder.
-    pub fn list(&mut self, place: &Place, tick: Tick) -> io::Result<(Vec<Entry>, Vec<(String, u64)>)> {
+    pub fn list(&mut self, place: &Place, tick: Tick) -> io::Result<Listing> {
         let root = self.places.resolve(place)?;
         fs::create_dir_all(&root)?;
         let found = scan::scan(&root, &[self.places.kept()], tick)?;
@@ -354,7 +357,13 @@ impl Vault {
     }
 
     /// Counts a file that was here already as sent.
-    pub fn adopt(&mut self, place: &Place, path: &str, from: Stat, hash: String) -> Result<(), Refused> {
+    pub fn adopt(
+        &mut self,
+        place: &Place,
+        path: &str,
+        from: Stat,
+        hash: String,
+    ) -> Result<(), Refused> {
         check(path)?;
         let m = fs::metadata(full(&self.places.resolve(place)?, path))?;
         if m.len() != from.size {
@@ -432,7 +441,16 @@ impl Vault {
                 return Err(Refused::Because("there's a folder with that name".into()));
             }
             let ours = self.is_ours(&key, &a.path, &dest, &m);
-            self.set_aside(&a.place, &a.path, &dest, if ours { Why::Replaced } else { Why::ChangedHere })?;
+            self.set_aside(
+                &a.place,
+                &a.path,
+                &dest,
+                if ours {
+                    Why::Replaced
+                } else {
+                    Why::ChangedHere
+                },
+            )?;
         }
         a.file = None;
         if let Err(e) = fs::rename(&a.part, &dest) {
@@ -653,13 +671,18 @@ mod tests {
         send(&mut v, "a/letter.txt", "one", 1000);
         send(&mut v, "a/letter.txt", "two", 2000);
         send(&mut v, "a/letter.txt", "three", 3000);
-        let old = t.path().join("Spare kept files/Old versions/2026-12-22/Documents/a");
+        let old = t
+            .path()
+            .join("Spare kept files/Old versions/2026-12-22/Documents/a");
         // Kept once a day, as it was first thing.
         assert_eq!(fs::read_to_string(old.join("letter.txt")).unwrap(), "one");
         assert_eq!(fs::read_dir(&old).unwrap().count(), 1);
 
         v.delete(&Place::Documents, "a/letter.txt").unwrap();
-        assert_eq!(fs::read_to_string(old.join("letter (2).txt")).unwrap(), "three");
+        assert_eq!(
+            fs::read_to_string(old.join("letter (2).txt")).unwrap(),
+            "three"
+        );
         assert!(!t.path().join("Documents/a").exists());
         assert!(t.path().join("Documents").exists());
         assert!(held(&mut v).is_empty());
@@ -697,7 +720,10 @@ mod tests {
             }
         }
         assert_eq!(kept, ["laptop work"]);
-        assert_eq!(fs::read_to_string(t.path().join("Documents/y.txt")).unwrap(), "laptop work");
+        assert_eq!(
+            fs::read_to_string(t.path().join("Documents/y.txt")).unwrap(),
+            "laptop work"
+        );
     }
 
     #[test]
@@ -721,7 +747,16 @@ mod tests {
     fn refuses_to_leave_its_folders() {
         let (_t, mut v) = vault();
         let st = Stat { size: 1, mtime: 0 };
-        for p in ["../x", "a/../../x", "/etc/x", "C:/x", "a\\b", "", "a//b", "x\0"] {
+        for p in [
+            "../x",
+            "a/../../x",
+            "/etc/x",
+            "C:/x",
+            "a\\b",
+            "",
+            "a//b",
+            "x\0",
+        ] {
             assert!(v.begin(&Place::Documents, p, st).is_err(), "{p}");
         }
         for p in ["AppData/Roaming/x", "../x", "Spare kept files"] {
