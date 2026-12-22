@@ -336,6 +336,8 @@ fn two_engines_pair_and_back_up() {
     };
     let laptop = start(p.laptop.path());
     laptop.choose(Role::Laptop);
+    // On Windows it waits for this before it listens.
+    laptop.let_in();
     wait(&laptop, "a code", |s| s.code.is_some());
     let code = laptop.snapshot().code.unwrap();
 
@@ -572,6 +574,8 @@ fn a_new_computer_gets_everything_back() {
     let at = format!("127.0.0.1:{port}");
     let laptop = start(p.laptop.path());
     laptop.choose(Role::Laptop);
+    // On Windows it waits for this before it listens.
+    laptop.let_in();
     wait(&laptop, "a code", |s| s.code.is_some());
     let old = start(p.desktop.path());
     old.choose(Role::Main);

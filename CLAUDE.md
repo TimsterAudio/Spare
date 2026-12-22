@@ -28,7 +28,7 @@ cargo clippy --target x86_64-pc-windows-gnu -- -D warnings
 cargo test
 ```
 
-For anything visible, run it and look: two copies under Xvfb with `SPARE_HOME`, and the `.exe` under Wine (start Wine with a bare environment, `env -i`; with the session's own it crashes). Wine's `netsh` does nothing, so the firewall step can only be tested on Windows.
+For anything visible, run it and look: two copies under Xvfb with `SPARE_HOME`, and the `.exe` under Wine (start Wine with a bare environment, `env -i ... LC_ALL=C.UTF-8`; with the session's own it crashes, and without the language accented names go wrong). The Windows build of the tests runs under Wine too. Wine's `netsh` does nothing, so the firewall step can only be tested on Windows.
 
 ## Not verified yet
 
