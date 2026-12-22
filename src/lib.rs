@@ -1,0 +1,29 @@
+//! Spare's core: everything that doesn't need a window.
+//!
+//! The same program runs on both computers. The **desktop** ([`sender`])
+//! looks for the **laptop** ([`receiver`]) on the local network ([`find`]),
+//! connects over an encrypted link ([`secure`]) and copies what changed. The
+//! copy goes one way: the laptop never sends a file back or changes anything
+//! on the desktop. What the laptop holds, and the old versions it keeps, are
+//! in [`vault`]. [`engine`] runs it all on background threads and gives the
+//! window a [`engine::Snapshot`] to draw.
+
+pub mod config;
+pub mod engine;
+pub mod find;
+pub mod proto;
+pub mod receiver;
+pub mod scan;
+pub mod secure;
+pub mod sender;
+pub mod vault;
+
+/// The port the laptop listens on, for both finding (UDP) and copying (TCP).
+pub const PORT: u16 = 47625;
+
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// Days a replaced or deleted file is kept on the laptop.
+pub const KEEP_DAYS: i64 = 60;
