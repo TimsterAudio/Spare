@@ -635,3 +635,24 @@ fn a_new_computer_gets_everything_back() {
     assert_eq!(s.config.folders.len(), 3);
     assert_eq!(s.standing(spare_core::now_ms()).health, Health::Good);
 }
+
+/// What the manual tells people to do: copy an old version from the kept
+/// files to its usual folder on the laptop, and the desktop offers it.
+#[test]
+fn a_kept_file_put_back_on_the_laptop_is_offered() {
+    let p = filled();
+    p.run().unwrap();
+    fs::remove_file(p.d("Documents/letter.txt")).unwrap();
+    write(p.d("Documents/tax/2025/return.pdf"), "spoilt", 100);
+    p.run().unwrap();
+    let old = p.l("Spare kept files/Old versions");
+    let day = fs::read_dir(&old).unwrap().next().unwrap().unwrap().path();
+    for f in ["letter.txt", "tax/2025/return.pdf"] {
+        fs::copy(day.join("Documents").join(f), p.l("Documents").join(f)).unwrap();
+    }
+    let offer = p.run().unwrap().offer;
+    assert_eq!(p.bring(offer).came, 2);
+    assert_eq!(fs::read(p.d("Documents/letter.txt")).unwrap(), b"Dear bank");
+    let tax = p.d("Documents/tax/2025/return.pdf");
+    assert_eq!(fs::read(tax).unwrap(), b"numbers");
+}

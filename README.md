@@ -4,6 +4,8 @@ Keeps a spare copy of one Windows computer's files on another: a laptop in a dra
 
 ![The main computer](docs/main.png)
 
+The user manual is in [`docs/manual`](docs/manual/index.html).
+
 ## Setting it up (about five minutes, once)
 
 You need both computers on, and on the same home network. Put `spare.exe` on each.

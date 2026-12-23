@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spare: user manual</title>
+<style>
+@font-face { font-family: Barlow; font-weight: 400; src: url(../../assets/fonts/Barlow-Regular.ttf); }
+@font-face { font-family: Barlow; font-weight: 600; src: url(../../assets/fonts/Barlow-SemiBold.ttf); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 600; src: url(../../assets/fonts/BarlowCondensed-SemiBold.ttf); }
+:root { --ink: #1c2633; --soft: #4d5863; --violet: #5b3a9e; --paper: #e9eee8; --sheet: #f6f8f4; --line: #cdd8cb; --ok: #2f7a3e; --warn: #c8860e; --bad: #be3026; }
+@page { size: A4; margin: 16mm 18mm 19mm;
+  @bottom-left { content: "Spare user manual"; font: 10pt Barlow; color: #4d5863; }
+  @bottom-right { content: counter(page); font: 600 12pt Barlow; color: #1c2633; } }
+@page cover { margin: 0; @bottom-left { content: none; } @bottom-right { content: none; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14pt/1.45 Barlow, sans-serif; color: var(--ink); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+section { break-before: page; }
+h1, h2, h3 { font-family: "Barlow Condensed"; font-weight: 600; line-height: 1.12; margin: 0; }
+h1 { font-size: 32pt; margin-bottom: 5mm; }
+h2 { font-size: 21pt; margin: 7mm 0 2.5mm; break-after: avoid; }
+h3 { font-size: 17pt; margin: 4mm 0 1mm; break-after: avoid; }
+p { margin: 0 0 3mm; } b { font-weight: 600; }
+.lead { font-size: 16.5pt; color: var(--soft); margin-bottom: 5mm; }
+ol.steps { list-style: none; counter-reset: s; margin: 0; padding: 0; }
+ol.steps > li { counter-increment: s; position: relative; padding: 0.6mm 0 0 13mm; margin-bottom: 3mm; break-inside: avoid; }
+ol.steps > li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 8.5mm; height: 8.5mm; border-radius: 50%; background: var(--violet); color: #fff; font: 600 15pt/8.5mm "Barlow Condensed"; text-align: center; }
+ol.steps .shot { margin: 2mm 0 3mm; }
+ul { margin: 0 0 3mm; padding-left: 6mm; } li { margin-bottom: 1.5mm; }
+.shot { display: block; border: 0.4mm solid var(--line); border-radius: 2mm; margin: 3mm 0 5mm; width: 100%; }
+.note { background: var(--paper); border-radius: 2mm; padding: 4mm 5mm; margin: 4mm 0; break-inside: avoid; }
+.note > :last-child { margin-bottom: 0; }
+.light { display: grid; grid-template-columns: 19mm 1fr; gap: 5mm; align-items: center; padding: 3.2mm 0; border-bottom: 0.3mm solid var(--line); break-inside: avoid; }
+.light:last-of-type { border: 0; } .light svg { width: 19mm; } .light h3 { margin: 0 0 0.5mm; } .light p { margin: 0; }
+table { width: 100%; border-collapse: collapse; } td, th { text-align: left; vertical-align: top; padding: 2.4mm 3mm 2.4mm 0; border-bottom: 0.3mm solid var(--line); } th { font-weight: 600; } tr { break-inside: avoid; } td:first-child { width: 38%; font-weight: 600; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 8mm; } .two .shot { margin-top: 0; }
+.cover { page: cover; break-before: auto; height: 296.5mm; overflow: hidden; background: var(--paper); padding: 20mm 22mm 14mm; display: flex; flex-direction: column; }
+.cover .name { display: flex; align-items: center; gap: 7mm; font: 600 74pt/1 "Barlow Condensed"; } .cover .name svg { width: 27mm; }
+.cover .what { font: 600 27pt/1.2 "Barlow Condensed"; margin: 9mm 0 3mm; } .cover .shot { margin: 7mm 0 7mm; } .cover .toc { margin-bottom: auto; } .cover small { font-size: 12pt; color: var(--soft); }
+.toc { list-style: none; padding: 0; margin: 0; } .toc li { margin: 0; border-bottom: 0.3mm solid var(--line); }
+.toc a { display: flex; justify-content: space-between; padding: 1.5mm 0; color: inherit; text-decoration: none; } .toc span { font-weight: 600; }
+.small { font-size: 12.5pt; } code { font: 600 12.5pt Barlow; background: var(--paper); padding: 0 1.2mm; border-radius: 1mm; overflow-wrap: anywhere; }
+@media screen { body { max-width: 190mm; margin: 0 auto; padding: 0 5mm; } section { margin-top: 20mm; } .cover { height: auto; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<g id="tick"><circle cx="50" cy="50" r="48" fill="#2f7a3e"/><path d="M29 51 44 66 72 35" fill="none" stroke="#fff" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/></g>
+<g id="bang"><circle cx="50" cy="50" r="48"/><path d="M50 26V54" stroke="#fff" stroke-width="13" stroke-linecap="round"/><circle cx="50" cy="73" r="7" fill="#fff"/></g>
+<g id="tyre"><circle cx="50" cy="50" r="41" fill="none" stroke="#5b3a9e" stroke-width="17"/><circle cx="50" cy="50" r="13" fill="#5b3a9e"/></g>
+<g id="busy"><circle cx="50" cy="50" r="48" fill="#5b3a9e"/><circle cx="50" cy="50" r="25" fill="none" stroke="#fff" stroke-width="12"/><circle cx="50" cy="50" r="8" fill="#fff"/></g>
+</defs></svg>
+
+<section class="cover">
+  <div class="name"><svg viewBox="0 0 100 100"><use href="#tyre"/></svg>Spare</div>
+  <div class="what">User manual</div>
+  <p class="lead">Keeps a second copy of your files on another computer, like a spare tyre: there if you ever need it.</p>
+  <img class="shot" style="width:80%" src="img/home.webp" alt="Spare's window on the main computer, saying Everything is backed up">
+  <ul class="toc"><!--TOC--></ul>
+  <small>For Spare 0.2 on Windows 10 and 11</small>
+</section>
+
+<section id="short">
+  <h1>The short version</h1>
+  <p class="lead">Most days there is nothing to do. When the laptop is on at home, Spare copies your new and changed files to it by itself.</p>
+  <h2 style="margin-top:0">What the colours mean</h2>
+  <p>Spare keeps a small round sign by the clock, at the bottom right of the screen.</p>
+  <div class="light"><svg viewBox="0 0 100 100"><use href="#tick"/></svg><div><h3>Green: all is well</h3><p>Nothing to do.</p></div></div>
+  <div class="light"><svg viewBox="0 0 100 100"><use href="#busy"/></svg><div><h3>Violet: busy copying</h3><p>Carry on as normal. Leave the laptop on.</p></div></div>
+  <div class="light"><svg viewBox="0 0 100 100"><use href="#bang" fill="#c8860e"/></svg><div><h3>Amber: have a look when you can</h3><p>Click it. Spare says what it needs, often just the laptop turned on.</p></div></div>
+  <div class="light"><svg viewBox="0 0 100 100"><use href="#bang" fill="#be3026"/></svg><div><h3>Red: please look today</h3><p>Spare opens its window and tells you what to do.</p></div></div>
+  <div class="note"><h3 style="margin-top:0">The one habit worth having</h3><p>Turn the laptop on at home about once a week, plug it in, and leave it for an hour.</p></div>
+</section>
+
+<section id="everyday" data-toc="Every day">
+  <h1>Every day</h1>
+  <p class="lead">Use your computer as you always have. Spare works in the background.</p>
+  <h2>Looking at Spare</h2>
+  <p>Click the round sign by the clock, or double-click <b>Spare</b> on the desktop.</p>
+  <img class="shot" style="width:92%" src="img/home.webp" alt="The main window">
+  <ul>
+    <li><b>The big words at the top</b> say how things stand, and when the last backup was.</li>
+    <li><b>Back up now</b> starts one straight away. You never have to, but it's handy before taking the laptop out.</li>
+    <li><b>The last 30 days</b> has a green bar for each day a backup ran. Gaps are days the laptop was off.</li>
+    <li><b>Kept safe</b> lists the folders being copied.</li>
+  </ul>
+  <div class="note"><p><b>Closing the window is fine.</b> Spare keeps working by the clock, and starts by itself with Windows.</p></div>
+</section>
+
+<section id="attention" data-toc="When Spare asks for something">
+  <h1>When Spare asks for something</h1>
+  <h2 style="margin-top:0">"Please turn on the laptop"</h2>
+  <img class="shot" src="img/overdue.webp" alt="Spare asking for the laptop to be turned on">
+  <p>The laptop hasn't been seen for a while. Turn it on at home, plug it in and leave it. Spare catches up by itself, and the sign goes green.</p>
+  <h2>"Paused: is this right?"</h2>
+  <img class="shot" src="img/paused.webp" alt="Spare paused, asking whether a large change is right">
+  <p>A lot of files have changed or gone at once, so Spare has stopped before touching the laptop's copies.</p>
+  <ul>
+    <li><b>You had a big tidy-up?</b> Press <b>Yes, carry on</b>.</li>
+    <li><b>You weren't expecting it?</b> Press nothing. Leave the laptop turned off, and ask for help. Something may be wrong with the computer, and your copies are safe while Spare is paused.</li>
+  </ul>
+  <h2 style="break-before:page;margin-top:0">Other messages</h2>
+  <table>
+    <tr><td>Almost everything is backed up</td><td>A few files couldn't be copied. Spare lists them and keeps trying. If it stays like this for days, ask for help.</td></tr>
+    <tr><td>Files in use go next time</td><td>Those files were open. Close them when you've finished; the next backup copies them.</td></tr>
+    <tr><td>The laptop is full</td><td>Ask for help to make some room on the laptop.</td></tr>
+    <tr><td>You worked on files on the laptop</td><td>See "When you're home again", two pages on.</td></tr>
+  </table>
+</section>
+
+<section id="away" data-toc="Taking the laptop away">
+  <h1>Taking the laptop away</h1>
+  <p class="lead">Your files are on the laptop, so you can take it with you and work on them.</p>
+  <h2 style="margin-top:0">Before you go</h2>
+  <p>Open Spare <b>on the laptop</b> and look under "Taking the laptop away?".</p>
+  <img class="shot" src="img/travel.webp" alt="The laptop saying it's ready to take away">
+  <p>If it says <b>It's ready</b>, off you go. If it says <b>Not quite</b>, turn on the main computer, wait until it says it's ready, then go.</p>
+  <h2>While you're away</h2>
+  <p>Open your letters and pictures from their usual folders and save them there too. Spare counts what you've worked on, so it can be brought home.</p>
+  <img class="shot" src="img/takehome.webp" alt="The laptop showing three files to take home">
+</section>
+<section id="home">
+  <h1>When you're home again</h1>
+  <ol class="steps">
+    <li>Turn on both computers and leave them on. Today or next week, it doesn't matter.</li>
+    <li>Spare opens on the <b>main computer</b> and asks about the files you worked on.</li>
+    <li>Press <b>Bring them back</b>. That's all.</li>
+  </ol>
+  <img class="shot" style="width:84%" src="img/list.webp" alt="Spare listing three files that can be brought back">
+  <p><b>Show me which ones</b> gives the list, as in the picture. For each file, Spare does the safe thing:</p>
+  <table>
+    <tr><td>Changed on the laptop</td><td>It replaces the one on the main computer. The older one is kept for 60 days.</td></tr>
+    <tr><td>New on the laptop</td><td>It goes in the same folder on the main computer.</td></tr>
+    <tr><td>Changed on both</td><td>You get both. The laptop's has "(from the laptop)" added to its name. Look at the two and keep the one you want.</td></tr>
+    <tr><td>Deleted on the laptop</td><td>The one on the main computer stays.</td></tr>
+  </table>
+  <div class="note"><p><b>Not sure?</b> Close the window. Nothing is lost, and Spare asks again. <b>Leave them there</b> means you don't want them on the main computer.</p></div>
+</section>
+
+<section id="lost" data-toc="Getting back a deleted or spoilt file">
+  <h1>Getting back a deleted or spoilt file</h1>
+  <p class="lead">When you delete or change a file, the laptop keeps the old one for 60 days.</p>
+  <h2 style="margin-top:0">On the laptop</h2>
+  <ol class="steps">
+    <li>Open Spare and press <b>Show the kept files</b>.
+      <img class="shot" src="img/kept.webp" alt="The Show the kept files button"></li>
+    <li>Open <b>Old versions</b>. There's a folder for each day, named by its date. Open the day the file was lost or changed, or the next day the laptop was on.</li>
+    <li>Inside are your usual folders. Find the file, and open it to check it's the right one. Then close it.</li>
+    <li>Right-click the file and choose <b>Copy</b>. Go to its usual folder on the laptop (<b>Documents</b>, say), right-click an empty space and choose <b>Paste</b>. If Windows asks, choose <b>Replace</b>.</li>
+  </ol>
+  <h2>On the main computer</h2>
+  <ol class="steps">
+    <li>Open Spare and press <b>Back up now</b>.</li>
+    <li>Spare says you worked on a file on the laptop. Press <b>Bring it back</b>.</li>
+  </ol>
+  <div class="note"><p><b>The old one you replace is kept too</b>, so trying this can't make things worse.</p></div>
+</section>
+
+<section id="fails" data-toc="If the main computer breaks">
+  <h1>If the main computer breaks</h1>
+  <p class="lead">Don't worry. Your files are on the laptop, in their usual places.</p>
+  <h2 style="margin-top:0">Straight away</h2>
+  <p>Use the laptop. Letters are in <b>Documents</b>, photos in <b>Pictures</b>. Open them and carry on.</p>
+  <h2>When you have a new or repaired computer</h2>
+  <ol class="steps">
+    <li>On the <b>laptop</b>, open Spare. Press <b>Settings</b>, then <b>Pair again</b>, then <b>Yes, pair again</b>. It shows a code.</li>
+    <li>On the <b>new computer</b>, open <code>spare.exe</code> and choose <b>This is my main computer</b>.</li>
+    <li>Type the code.</li>
+    <li>Press <b>Put my files here</b>.
+      <img class="shot" style="width:80%" src="img/restore.webp" alt="Spare offering to put the files on a new computer"></li>
+  </ol>
+  <p>Leave both computers on until Spare shows the green tick. With a lot of photos that can take hours. After that, backups carry on as before.</p>
+  <div class="note"><p><b>Spare copies files, not programs.</b> Word, your email and other programs have to be installed on the new computer separately.</p></div>
+</section>
+
+<section id="setup" data-toc="Setting up Spare">
+  <h1>Setting up Spare</h1>
+  <p class="lead">Done once, in about ten minutes. Then the first backup runs by itself.</p>
+  <div class="note"><p><b>You need:</b> both computers turned on, plugged in and on the same home network (not a "guest" Wi-Fi), and the file <code>spare.exe</code> on each. It's the same file for both.</p>
+  <p><b>If Windows says "Windows protected your PC"</b>, choose <b>More info</b>, then <b>Run anyway</b>. It says this about programs it hasn't met before.</p></div>
+  <h2>1. The laptop first</h2>
+  <ol class="steps">
+    <li>Open <code>spare.exe</code> and choose <b>This is the backup laptop</b>.
+      <img class="shot" style="width:49%" src="img/welcome.webp" alt="Spare asking which computer this is"></li>
+    <li>Press <b>Allow</b>. Windows asks for permission; choose <b>Yes</b>.
+      <img class="shot" style="width:49%" src="img/permission.webp" alt="The Allow button"></li>
+    <li>It shows a six-digit code. Leave it on the screen.
+      <img class="shot" style="width:49%" src="img/code.webp" alt="The code on the laptop"></li>
+  </ol>
+  <h2 style="break-before:page;margin-top:0">2. The main computer</h2>
+  <ol class="steps">
+    <li>Open <code>spare.exe</code> and choose <b>This is my main computer</b>.</li>
+    <li>When it finds the laptop, type the code. There's no need to press Enter.
+      <img class="shot" style="width:78%" src="img/pair.webp" alt="Typing the code"></li>
+    <li>Tick the folders to keep safe. <b>Add another folder</b> is for anything kept elsewhere.
+      <img class="shot" style="width:78%" src="img/folders.webp" alt="Choosing folders"></li>
+    <li>Press <b>Start backing up</b>.</li>
+  </ol>
+  <h2 style="break-before:page;margin-top:0">3. The first backup</h2>
+  <p>The first one copies everything, and may run overnight. Small files go first, then photos and videos. You can use the main computer while it works.</p>
+  <img class="shot" src="img/progress.webp" alt="The first backup under way">
+  <p><b>Stop the laptop going to sleep.</b> Spare keeps it awake during a backup, but not if the lid is closed. On the laptop, in Windows:</p>
+  <ul>
+    <li><b>Settings › System › Power</b>: under screen and sleep, set sleep when plugged in to <b>Never</b>.</li>
+    <li>Leave the lid open. Or search for <b>Choose what closing the lid does</b>, and set it to <b>Do nothing</b> when plugged in.</li>
+  </ul>
+  <p>If the backup is interrupted, nothing is lost. It carries on where it stopped.</p>
+  <h2>4. Check it</h2>
+  <ul>
+    <li>Both computers show a green tick, and a file from the main computer opens on the laptop.</li>
+    <li>The sign is by the clock. Windows may tuck it behind the small <b>^</b> arrow: drag it out next to the clock.</li>
+    <li>Restart both computers. Spare should come back by itself.</li>
+  </ul>
+</section>
+
+<section id="helper" data-toc="For the person who helps">
+  <h1>For the person who helps</h1>
+  <h2 style="margin-top:0">If something isn't working</h2>
+  <table class="small">
+    <tr><td>The main computer can't find the laptop</td><td>Both on the same network, not guest Wi-Fi? Spare open on the laptop? Otherwise choose <b>It isn't finding the laptop</b> and type the address shown under the code. A separate security program (Norton, McAfee) may need to let Spare through: TCP and UDP port 47625.</td></tr>
+    <tr><td>The code is refused</td><td>After three wrong tries the laptop shows a new code. Type the one on the screen now.</td></tr>
+    <tr><td>Files "only in OneDrive"</td><td>They aren't on the main computer, so Spare leaves them out and says how many. In File Explorer, right-click the folder and choose <b>Always keep on this device</b>.</td></tr>
+    <tr><td>Different versions of Spare</td><td>Spare says which computer to update.</td></tr>
+    <tr><td>The laptop is full</td><td>Spare leaves 2 GB free, and drops the oldest kept versions to make room. Beyond that, clear some space or protect fewer folders.</td></tr>
+  </table>
+  <h2>Changing things</h2>
+  <table class="small">
+    <tr><td>Which folders are copied</td><td><b>Settings › Choose folders</b> on the main computer. Unticking one stops copying it; the copy on the laptop stays.</td></tr>
+    <tr><td>Updating Spare</td><td>Download the new <code>spare.exe</code> from github.com/TimsterAudio/Spare (Releases) and open it on both computers. Settings are kept.</td></tr>
+    <tr><td>Changing the laptop</td><td>Set up the new laptop, then <b>Settings › Pair again</b> on the main computer.</td></tr>
+    <tr><td>Removing Spare</td><td><b>Settings › Stop</b> on each computer. No files are removed.</td></tr>
+  </table>
+  <h2 style="break-before:page;margin-top:0">How it works</h2>
+  <ul class="small">
+    <li>It looks for the laptop every 30 seconds. It backs up when the laptop appears, then every 30 minutes.</li>
+    <li>Backups go one way, to the laptop. Files come back only when someone at the main computer says so.</li>
+    <li>It pauses if 40 or more files, and a quarter of them all, change or vanish at once, or if everything has gone.</li>
+    <li>The sign turns amber after 3 days without a backup, and red after 14.</li>
+    <li>The two computers talk directly, encrypted. Nothing goes over the internet, and there's no account or password.</li>
+  </ul>
+  <h2>What isn't copied</h2>
+  <ul class="small">
+    <li>Programs, Windows itself, and programs' settings. This is not a full copy of the computer.</li>
+    <li>Email and browser favourites, unless they're files inside a chosen folder. An Outlook data file is copied only while Outlook is closed.</li>
+    <li>Files only in OneDrive, shortcuts to other folders, and empty folders.</li>
+  </ul>
+  <h2>Where things are</h2>
+  <table class="small">
+    <tr><td>Old versions, on the laptop</td><td><code>Spare kept files\Old versions</code> in the user's folder, by date. Cleared after 60 days. A file saved many times in a day is kept once for that day.</td></tr>
+    <tr><td>Changed on both, on the laptop</td><td><code>Spare kept files\Changed on this laptop</code>. Never cleared by Spare.</td></tr>
+    <tr><td>Replaced by a bring-back, on the main computer</td><td><code>Spare kept files\Before bringing back</code>. Cleared after 60 days.</td></tr>
+    <tr><td>The program</td><td><code>%LOCALAPPDATA%\Programs\Spare</code></td></tr>
+    <tr><td>Settings and records</td><td><code>%LOCALAPPDATA%\Spare</code></td></tr>
+  </table>
+  <div class="note"><h3 style="margin-top:0">One laptop is one copy</h3><p>A fire or burglary could take both computers. For photos and papers that can't be replaced, keep another copy somewhere else as well.</p></div>
+</section>
+</body>
+</html>

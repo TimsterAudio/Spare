@@ -30,6 +30,10 @@ cargo test
 
 For anything visible, run it and look: two copies under Xvfb with `SPARE_HOME`, and the `.exe` under Wine (start Wine with a bare environment, `env -i ... LC_ALL=C.UTF-8`; with the session's own it crashes, and without the language accented names go wrong). The Windows build of the tests runs under Wine too. Wine's `netsh` does nothing, so the firewall step can only be tested on Windows.
 
+## User manual
+
+`docs/manual/index.html`, printed with `node docs/manual-pdf.cjs out.pdf`. It's for the owner's father: large print, one job a page, no computer words he wouldn't use; the last part is for whoever helps him. **Keep it current:** a change to a screen, a time limit or a file's place updates it in the same commit, with fresh pictures (the `.exe` under Wine, `LogPixels` 192, user name `Dad`). Look at every page after printing: nothing spilling, no button cut through.
+
 ## Not verified yet
 
 On real Windows: the firewall permission, start-up after a reboot, the tray icon's look, SmartScreen, OneDrive's online-only files, files locked by programs, and a first backup of real size over Wi-Fi.
