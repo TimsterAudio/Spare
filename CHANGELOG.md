@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.3.0 – 2026-12-31
+
+- **A USB drive can hold a copy too.** The same folders are copied to it whenever it's plugged in, even when the laptop is off. Choose it once in Settings. Old versions are kept on it, big changes stop it, and nothing else on the drive is touched.
+
 ## 0.2.0 – 2026-12-22
 
 - **Bring back:** work done on the laptop while it's away is offered to the main computer when they next meet, however much later. Nothing comes back without a yes, older versions are kept, and a file changed on both computers comes back beside the other.

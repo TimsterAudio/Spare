@@ -21,10 +21,16 @@ use crate::KEEP_DAYS;
 
 /// Room always left free on the laptop.
 pub const RESERVE: u64 = 2 * 1024 * 1024 * 1024;
+/// Room left on a USB drive, which has nothing else to do.
+const DRIVE_RESERVE: u64 = 100 * 1024 * 1024;
+/// On a USB drive, a big file is forced out this often as it arrives, so the
+/// wait at its end is never long enough to look like a fault.
+const DRIVE_FLUSH: u64 = 32 * 1024 * 1024;
 
 pub const KEPT: &str = "Spare kept files";
 const OLD: &str = "Old versions";
 const CHANGED: &str = "Changed on this laptop";
+const CHANGED_ON_DRIVE: &str = "Changed on this drive";
 
 /// Where this computer keeps each kind of folder.
 #[derive(Clone, Debug)]
@@ -36,6 +42,8 @@ pub struct Places {
     pub music: PathBuf,
     pub videos: PathBuf,
     pub downloads: PathBuf,
+    /// For trying Spare out: a folder whose folders stand for USB drives.
+    pub pretend_drives: Option<PathBuf>,
 }
 
 impl Places {
@@ -54,6 +62,7 @@ impl Places {
             music: or(dirs::audio_dir(), "Music"),
             videos: or(dirs::video_dir(), "Videos"),
             downloads: or(dirs::download_dir(), "Downloads"),
+            pretend_drives: None,
             home,
         }
     }
@@ -67,6 +76,7 @@ impl Places {
             music: home.join("Music"),
             videos: home.join("Videos"),
             downloads: home.join("Downloads"),
+            pretend_drives: Some(home.join("USB drives")),
         }
     }
 
@@ -164,7 +174,9 @@ struct Record {
 }
 
 impl Record {
-    fn open(file: PathBuf) -> io::Result<Record> {
+    /// Reads the record. It's tidied each time if `always`, or only when
+    /// there's a good deal to clear, to spare a USB drive the writing.
+    fn open(file: PathBuf, always: bool) -> io::Result<Record> {
         let mut r = Record {
             file,
             out: None,
@@ -173,21 +185,38 @@ impl Record {
             own: HashMap::new(),
             asides: BTreeMap::new(),
         };
+        let (mut lines, mut whole) = (0, false);
         match File::open(&r.file) {
             Ok(f) => {
-                for line in BufReader::new(f).lines() {
-                    // A half-written last line is skipped: its file is then
-                    // found and matched up by its contents.
-                    if let Ok(l) = serde_json::from_str::<Line>(&line?) {
-                        r.take(l);
+                let mut f = BufReader::new(f);
+                let mut line = Vec::new();
+                whole = true;
+                while f.read_until(b'\n', &mut line)? > 0 {
+                    // A half-written or damaged line is skipped: its file is
+                    // then found and matched up by its contents.
+                    match serde_json::from_slice::<Line>(&line) {
+                        Ok(l) => r.take(l),
+                        Err(_) => whole = false,
                     }
+                    lines += 1;
+                    whole &= line.ends_with(b"\n");
+                    line.clear();
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        r.tidy()?;
+        if always || !whole || lines > 2 * r.len() + 1000 {
+            r.tidy()?;
+        }
         Ok(r)
+    }
+
+    fn len(&self) -> usize {
+        self.places.values().map(BTreeMap::len).sum::<usize>()
+            + self.own.values().map(HashSet::len).sum::<usize>()
+            + self.asides.len()
+            + self.seen.len()
     }
 
     /// Writes everything afresh, without the history.
@@ -226,6 +255,7 @@ impl Record {
             }
         }
         w.flush()?;
+        w.get_ref().sync_all()?;
         drop(w);
         fs::rename(&tmp, &self.file)?;
         self.out = Some(fs::OpenOptions::new().append(true).open(&self.file)?);
@@ -341,16 +371,27 @@ pub struct Arriving {
     file: Option<File>,
     hash: Sha256,
     got: u64,
+    /// Force it to the disk each time this much has arrived.
+    flush_every: Option<u64>,
+    flushed: u64,
 }
 
 impl Arriving {
     pub fn write(&mut self, b: &[u8]) -> io::Result<()> {
         self.hash.update(b);
         self.got += b.len() as u64;
-        match &mut self.file {
-            Some(f) => f.write_all(b),
-            None => Err(io::Error::other("not open")),
+        let Some(f) = &mut self.file else {
+            return Err(io::Error::other("not open"));
+        };
+        f.write_all(b)?;
+        if self
+            .flush_every
+            .is_some_and(|n| self.got - self.flushed >= n)
+        {
+            self.flushed = self.got;
+            f.sync_data()?;
         }
+        Ok(())
     }
 }
 
@@ -366,6 +407,10 @@ pub struct Vault {
     places: Places,
     record: Record,
     today: fn() -> NaiveDate,
+    /// It's on a USB drive, which can be pulled out at any moment.
+    drive: bool,
+    /// The biggest file that can be held.
+    biggest: u64,
 }
 
 /// Files sent, and the others in the folder.
@@ -377,8 +422,21 @@ impl Vault {
     pub fn open(places: Places, record: PathBuf) -> io::Result<Vault> {
         Ok(Vault {
             places,
-            record: Record::open(record)?,
+            record: Record::open(record, true)?,
             today: || Local::now().date_naive(),
+            drive: false,
+            biggest: u64::MAX,
+        })
+    }
+
+    /// The one in `folder` on a USB drive.
+    pub fn on_drive(folder: &Path, biggest: u64) -> io::Result<Vault> {
+        Ok(Vault {
+            places: Places::under(folder),
+            record: Record::open(crate::drive::record(folder), false)?,
+            today: || Local::now().date_naive(),
+            drive: true,
+            biggest,
         })
     }
 
@@ -590,7 +648,13 @@ impl Vault {
     /// versions if need be.
     pub fn begin(&mut self, place: &Place, path: &str, stat: Stat) -> Result<Arriving, Refused> {
         check(path)?;
-        while self.free() < stat.size.saturating_add(RESERVE) {
+        if stat.size > self.biggest {
+            return Err(Refused::Because(
+                "this drive can't take files over 4 GB".into(),
+            ));
+        }
+        let reserve = if self.drive { DRIVE_RESERVE } else { RESERVE };
+        while self.free() < stat.size.saturating_add(reserve) {
             if !self.drop_oldest_day() {
                 return Err(Refused::Full);
             }
@@ -610,6 +674,8 @@ impl Vault {
             part,
             hash: Sha256::new(),
             got: 0,
+            flush_every: self.drive.then_some(DRIVE_FLUSH),
+            flushed: 0,
         })
     }
 
@@ -626,8 +692,10 @@ impl Vault {
         if let Some(f) = &a.file {
             let _ = f.set_modified(scan::from_ms(a.stat.mtime));
             // Forcing every small file to disk one by one takes minutes on a
-            // first backup; big ones are worth it.
-            if a.stat.size > 4 * 1024 * 1024 {
+            // first backup; big ones are worth it. On a USB drive they all
+            // are: one pulled out too soon could leave a file that looks
+            // whole and isn't.
+            if self.drive || a.stat.size > 4 * 1024 * 1024 {
                 f.sync_all()?;
             }
         }
@@ -720,6 +788,7 @@ impl Vault {
         why: Why,
     ) -> io::Result<Option<PathBuf>> {
         let shelf = match why {
+            Why::ChangedHere if self.drive => CHANGED_ON_DRIVE,
             Why::ChangedHere => CHANGED,
             _ => OLD,
         };

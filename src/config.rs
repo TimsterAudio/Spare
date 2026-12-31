@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::bring::Item;
+use crate::drive::Mark;
 use crate::proto::Place;
 use crate::secure;
 use crate::sender::{Folder, Report};
@@ -25,6 +26,18 @@ pub struct Peer {
     /// Where it was last found (`address:port`).
     #[serde(default)]
     pub addr: Option<String>,
+}
+
+/// The USB drive that holds a copy too.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Drive {
+    pub mark: Mark,
+    pub name: String,
+    /// When it was chosen, and last brought up to date (ms since 1970).
+    pub since: i64,
+    pub last: Option<i64>,
+    pub report: Report,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -55,6 +68,8 @@ pub struct Config {
     pub afresh: bool,
     /// The days a backup ran, `YYYY-MM-DD`, newest last.
     pub days: Vec<String>,
+    /// A second copy, on a USB drive.
+    pub drive: Option<Drive>,
     /// The version of the program that's been installed.
     pub installed: Option<String>,
     /// Windows' firewall has been asked to let Spare through (the laptop).

@@ -1,6 +1,6 @@
 # Spare: working conventions
 
-One Windows program that keeps a spare copy of a desktop's files on a laptop. Made for the owner's father, who does not want complexity. README.md says what it does; `src/lib.rs` maps the code.
+One Windows program that keeps a spare copy of a desktop's files on a laptop, and on a USB drive if one is chosen (`drive.rs`). Made for the owner's father, who does not want complexity. README.md says what it does; `src/lib.rs` maps the code.
 
 ## What the owner wants
 
@@ -13,6 +13,7 @@ One Windows program that keeps a spare copy of a desktop's files on a laptop. Ma
 
 - **Losing a file is the worst outcome.** The laptop never overwrites or deletes outright: things move to `Spare kept files`. When unsure, keep both, wait, or stop and ask.
 - **The desktop only changes when someone at it says so.** Backups go one way. Files come back (`bring.rs`) after a yes on the desktop, never by themselves, and what they replace is kept. What to offer is worked out from the laptop's record of what was sent, never from which file is newer.
+- **The USB drive follows the same rules,** through the same `vault`. Only a drive someone chose is written to, only in its `Spare backup` folder, and it may be pulled out at any moment.
 - **No backup while restoring.** An empty new desktop must never look like "everything was deleted".
 - **Never take "can't see it" for "deleted".** A missing or unreadable folder stops deletions under it.
 - **No Windows shares, passwords or accounts, and no internet.** Pairing is the code (SPAKE2), then the two computers' own keys (Noise IK).
@@ -36,4 +37,4 @@ For anything visible, run it and look: two copies under Xvfb with `SPARE_HOME`, 
 
 ## Not verified yet
 
-On real Windows: the firewall permission, start-up after a reboot, the tray icon's look, SmartScreen, OneDrive's online-only files, files locked by programs, and a first backup of real size over Wi-Fi.
+On real Windows: the firewall permission, start-up after a reboot, the tray icon's look, SmartScreen, OneDrive's online-only files, a real USB drive (being found, especially a large USB disk; pulled out part way; ejecting; speed with many small files), files locked by programs, and a first backup of real size over Wi-Fi.

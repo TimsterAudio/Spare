@@ -10,12 +10,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::bring::{self, Bringer, Brought, Item, Kind};
-use crate::config::{computer_name, Config, Peer, Role};
+use crate::config::{computer_name, Config, Drive, Peer, Role};
+use crate::drive;
 use crate::find::{self, Answer, Found};
 use crate::proto::{Ask, Reply};
 use crate::receiver::{self, Event};
 use crate::secure::{self, Link, Wants};
-use crate::sender::{answer, hello, odd, Folder, Progress, Sender, Stop, Upheaval, Welcome};
+use crate::sender::{answer, hello, odd, Folder, Progress, Sender, Stop, To, Upheaval, Welcome};
 use crate::vault::{Places, Vault};
 use crate::{now_ms, KEEP_DAYS};
 
@@ -25,6 +26,9 @@ const EVERY: Duration = Duration::from_secs(30 * 60);
 const AGAIN: Duration = Duration::from_secs(2 * 60);
 /// How often the desktop looks for the laptop.
 const LOOK: Duration = Duration::from_secs(30);
+
+/// Days without a copy on the USB drive before Spare asks for it.
+const DRIVE_DAYS: i64 = 14;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 /// Wrong codes before a new one is shown.
@@ -44,6 +48,12 @@ pub struct Snapshot {
     /// The laptop is taking a backup: files so far.
     pub taking: Option<u64>,
     pub upheaval: Option<Upheaval>,
+    /// The progress, or the upheaval, is the USB drive's, not the laptop's.
+    pub on_drive: bool,
+    /// The USB drive is plugged in, and this is where.
+    pub drive_at: Option<PathBuf>,
+    /// Why the last copy to it didn't finish.
+    pub drive_trouble: Option<String>,
     /// Why the last try didn't finish.
     pub trouble: Option<String>,
     /// Free space on the laptop, as last heard.
@@ -81,6 +91,8 @@ enum Kick {
     Now,
     /// Something changed; look again.
     Look,
+    /// A USB drive has been chosen: see to it, and don't wait for the laptop.
+    Drive,
     Quit,
 }
 
@@ -93,6 +105,7 @@ struct Shared {
     /// Stops the backup under way.
     cancel: AtomicBool,
     approved: Mutex<Option<Upheaval>>,
+    approved_drive: Mutex<Option<Upheaval>>,
     /// The laptop's files may have changed: count what's to take home.
     recount: AtomicBool,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -153,6 +166,7 @@ impl Engine {
                 quit: AtomicBool::new(false),
                 cancel: AtomicBool::new(false),
                 approved: Mutex::new(None),
+                approved_drive: Mutex::new(None),
                 recount: AtomicBool::new(true),
                 wake,
             }),
@@ -228,7 +242,19 @@ impl Engine {
 
     /// Says yes to an upheaval.
     pub fn approve(&self) {
-        *self.s.approved.lock().unwrap() = self.s.snap().upheaval;
+        let (u, drive) = {
+            let s = self.s.snap();
+            (s.upheaval, s.on_drive)
+        };
+        // A yes covers the other copy as well if it's there now, as it has
+        // the same changes coming. Otherwise it's asked about by itself.
+        let there = self.s.snap().drive_at.is_some();
+        if !drive {
+            *self.s.approved.lock().unwrap() = u;
+        }
+        if there {
+            *self.s.approved_drive.lock().unwrap() = u;
+        }
         self.back_up_now();
     }
 
@@ -295,6 +321,49 @@ impl Engine {
         self.s.cancel.store(true, Ordering::Relaxed);
         self.s.settle(|c| c.folders = folders);
         self.back_up_now();
+    }
+
+    /// Keeps a copy on this USB drive too, from now on.
+    pub fn use_drive(&self, d: &drive::Found) -> io::Result<()> {
+        let owner = secure::id_of(&self.s.snap().config.public);
+        let mark = drive::take(d, &owner)?;
+        self.stop_drive();
+        self.s.settle(|c| {
+            c.drive = Some(Drive {
+                mark,
+                name: d.name.clone(),
+                since: now_ms(),
+                ..Default::default()
+            })
+        });
+        self.s.change(|s| {
+            s.drive_at = Some(d.folder());
+            s.drive_trouble = None;
+        });
+        self.kick(Kick::Drive);
+        Ok(())
+    }
+
+    /// Stops a copy to the USB drive that's under way. One to the laptop
+    /// carries on.
+    fn stop_drive(&self) {
+        self.s.change(|s| {
+            if s.on_drive {
+                self.s.cancel.store(true, Ordering::Relaxed);
+                s.upheaval = None;
+            }
+        });
+    }
+
+    /// Stops copying to the USB drive. What's on it stays.
+    pub fn leave_drive(&self) {
+        self.stop_drive();
+        self.s.settle(|c| c.drive = None);
+        self.s.change(|s| {
+            s.drive_at = None;
+            s.drive_trouble = None;
+        });
+        self.kick(Kick::Look);
     }
 
     /// Pairs with the laptop at `addr` (`address` or `address:port`).
@@ -416,30 +485,39 @@ fn said(e: &Stop) -> String {
     }
 }
 
+/// When the laptop, or the USB drive, is next to be seen to.
+#[derive(Default)]
+struct Turn {
+    /// `None` is straight away.
+    next: Option<Instant>,
+    /// Asked for by hand.
+    wanted: bool,
+}
+
+impl Turn {
+    fn is_due(&self) -> bool {
+        self.wanted || self.next.is_none_or(|t| Instant::now() >= t)
+    }
+
+    fn after(&mut self, wait: Duration) {
+        self.next = Some(Instant::now() + wait);
+    }
+}
+
 fn main_loop(s: &Shared, rx: &mpsc::Receiver<Kick>) {
-    // Due straight away after starting.
-    let mut next: Option<Instant> = None;
-    let mut wanted = false;
+    let (mut laptop, mut usb) = (Turn::default(), Turn::default());
     let mut wait = Duration::ZERO;
     loop {
         match rx.recv_timeout(wait) {
-            Ok(Kick::Now) => wanted = true,
+            Ok(Kick::Now) => (laptop.wanted, usb.wanted) = (true, true),
+            Ok(Kick::Drive) => usb.wanted = true,
             Ok(Kick::Look) | Err(RecvTimeoutError::Timeout) => {}
             Ok(Kick::Quit) | Err(RecvTimeoutError::Disconnected) => return,
         }
         if s.quitting() {
             return;
         }
-        let (peer, folders, paused, was_around) = {
-            let snap = s.snap();
-            (
-                snap.config.peer.clone(),
-                snap.config.folders.clone(),
-                snap.upheaval.is_some(),
-                snap.around,
-            )
-        };
-        let Some(peer) = peer else {
+        let Some(peer) = s.snap().config.peer.clone() else {
             // Pairing: keep the list of laptops fresh.
             let found = find::look(s.port, Duration::from_millis(1200)).unwrap_or_default();
             s.change(|snap| snap.found = found);
@@ -447,62 +525,163 @@ fn main_loop(s: &Shared, rx: &mpsc::Receiver<Kick>) {
             continue;
         };
         wait = LOOK;
-        let id = secure::id_of(&peer.key);
-        let seen = find::look(s.port, Duration::from_millis(1500))
-            .unwrap_or_default()
-            .into_iter()
-            .find(|f| f.id == id);
-        if seen.as_ref().is_some_and(|f| f.pairing) {
-            s.change(|snap| {
-                snap.around = true;
-                snap.trouble = Some(
-                    "The laptop has been set up afresh and needs pairing again. Open Settings and choose Pair again.".into(),
-                );
-            });
-            continue;
+        see_to_laptop(s, &peer, &mut laptop);
+        if s.quitting() {
+            return;
         }
-        let mut at = seen.map(|f| f.addr.to_string());
-        let due =
-            wanted || next.is_none_or(|t| Instant::now() >= t) || (at.is_some() && !was_around);
-        if at.is_none() && due {
-            // Some networks don't pass calls on: knock where it last was.
-            at = peer.addr.clone().filter(|a| connect(a, s.port).is_ok());
+        see_to_drive(s, &mut usb);
+    }
+}
+
+/// Backs up to the laptop, if it's there and it's time.
+fn see_to_laptop(s: &Shared, peer: &Peer, turn: &mut Turn) {
+    let (folders, paused, was_around) = {
+        let snap = s.snap();
+        (
+            snap.config.folders.clone(),
+            snap.upheaval.is_some(),
+            snap.around,
+        )
+    };
+    let id = secure::id_of(&peer.key);
+    let seen = find::look(s.port, Duration::from_millis(1500))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|f| f.id == id);
+    if seen.as_ref().is_some_and(|f| f.pairing) {
+        s.change(|snap| {
+            snap.around = true;
+            snap.trouble = Some(
+                "The laptop has been set up afresh and needs pairing again. Open Settings and choose Pair again.".into(),
+            );
+        });
+        return;
+    }
+    let mut at = seen.map(|f| f.addr.to_string());
+    let due = turn.is_due() || (at.is_some() && !was_around);
+    if at.is_none() && due {
+        // Some networks don't pass calls on: knock where it last was.
+        at = peer.addr.clone().filter(|a| connect(a, s.port).is_ok());
+    }
+    s.change(|snap| snap.around = at.is_some());
+    let Some(at) = at else { return };
+    if !due || paused || folders.is_empty() {
+        return;
+    }
+    if peer.addr.as_ref() != Some(&at) {
+        s.settle(|c| {
+            if let Some(p) = &mut c.peer {
+                p.addr = Some(at.clone());
+            }
+        });
+    }
+
+    s.cancel.store(false, Ordering::Relaxed);
+    s.change(|snap| snap.on_drive = false);
+    turn.wanted = false;
+    let awake = Awake::new();
+    let r = back_up(s, &at, peer, &folders);
+    drop(awake);
+    match r {
+        Ok(done) => {
+            turn.after(if done { EVERY } else { AGAIN });
+            *s.approved.lock().unwrap() = None;
         }
-        s.change(|snap| snap.around = at.is_some());
-        let Some(at) = at else { continue };
-        if !due || paused || folders.is_empty() {
-            continue;
+        Err(Stop::Upheaval(u)) => {
+            turn.after(EVERY);
+            s.change(|snap| snap.upheaval = Some(u));
         }
-        if peer.addr.as_ref() != Some(&at) {
+        Err(Stop::Cancelled) => turn.after(Duration::ZERO),
+        Err(e) => {
+            turn.after(AGAIN);
+            s.change(|snap| snap.trouble = Some(said(&e)));
+        }
+    }
+    s.change(|snap| snap.progress = None);
+}
+
+/// Backs up to the USB drive, if it's plugged in and it's time. The laptop
+/// needn't be there.
+fn see_to_drive(s: &Shared, turn: &mut Turn) {
+    let Some(d) = s.snap().config.drive.clone() else {
+        return;
+    };
+    let found = drive::find(&s.places, &d.mark.id);
+    let (folders, held_up, was_there) = s.change(|snap| {
+        let c = &snap.config;
+        let was = snap.drive_at.is_some();
+        // A computer still getting its files back has nothing to copy yet,
+        // and a big change waits for its answer.
+        let held_up = snap.upheaval.is_some() || c.restoring || !c.holding.is_empty();
+        let folders = c.folders.clone();
+        // It may have been swapped for another meanwhile.
+        if c.drive.as_ref().is_some_and(|x| x.mark == d.mark) {
+            snap.drive_at = found.as_ref().map(|f| f.folder());
+        }
+        (folders, held_up, was)
+    });
+    let Some(found) = found else {
+        // A yes given while it was there doesn't wait for its return.
+        *s.approved_drive.lock().unwrap() = None;
+        return;
+    };
+    if !(turn.is_due() || !was_there) || held_up || folders.is_empty() {
+        return;
+    }
+
+    s.cancel.store(false, Ordering::Relaxed);
+    s.change(|snap| snap.on_drive = true);
+    turn.wanted = false;
+    let awake = Awake::new();
+    let approved = *s.approved_drive.lock().unwrap();
+    let r = drive::back_up(&found, &folders, &s.cancel, approved, &mut |p| {
+        s.change(|snap| snap.progress = Some(p))
+    });
+    drop(awake);
+    let mine = |c: &Config| c.drive.as_ref().is_some_and(|x| x.mark == d.mark);
+    match r {
+        Ok(report) => {
+            turn.after(EVERY);
+            *s.approved_drive.lock().unwrap() = None;
             s.settle(|c| {
-                if let Some(p) = &mut c.peer {
-                    p.addr = Some(at.clone());
+                if let Some(x) = c.drive.as_mut().filter(|x| x.mark == d.mark) {
+                    x.last = Some(now_ms());
+                    x.name = found.name.clone();
+                    x.report = report;
+                }
+            });
+            s.change(|snap| snap.drive_trouble = None);
+        }
+        Err(Stop::Upheaval(u)) => {
+            turn.after(EVERY);
+            s.change(|snap| {
+                if mine(&snap.config) {
+                    snap.upheaval = Some(u);
                 }
             });
         }
-
-        s.cancel.store(false, Ordering::Relaxed);
-        wanted = false;
-        let awake = Awake::new();
-        let r = back_up(s, &at, &peer, &folders);
-        drop(awake);
-        match r {
-            Ok(done) => {
-                next = Some(Instant::now() + if done { EVERY } else { AGAIN });
-                *s.approved.lock().unwrap() = None;
-            }
-            Err(Stop::Upheaval(u)) => {
-                next = Some(Instant::now() + EVERY);
-                s.change(|snap| snap.upheaval = Some(u));
-            }
-            Err(Stop::Cancelled) => next = Some(Instant::now()),
-            Err(e) => {
-                next = Some(Instant::now() + AGAIN);
-                s.change(|snap| snap.trouble = Some(said(&e)));
-            }
+        Err(Stop::Cancelled) => turn.after(Duration::ZERO),
+        Err(e) => {
+            turn.after(AGAIN);
+            let gone = matches!(&e, Stop::Lost(e) if e.kind() == io::ErrorKind::NotFound);
+            s.change(|snap| {
+                if !mine(&snap.config) {
+                    return;
+                }
+                if gone {
+                    snap.drive_at = None;
+                }
+                snap.drive_trouble = Some(if gone {
+                    "It was unplugged before the copy finished. Plug it in again and Spare carries on."
+                        .into()
+                } else {
+                    "Spare couldn't copy to it, and will try again. If this stays, ask for help with the drive."
+                        .into()
+                });
+            });
         }
-        s.change(|snap| snap.progress = None);
     }
+    s.change(|snap| snap.progress = None);
 }
 
 /// One visit to the laptop. `Ok(false)` means there's more to do soon.
@@ -567,6 +746,7 @@ fn back_up(s: &Shared, at: &str, peer: &Peer, folders: &[Folder]) -> Result<bool
 
     let mut report = Sender {
         link: &mut link,
+        to: To::Laptop,
         cancel: &s.cancel,
         progress: &mut |p| s.change(|snap| snap.progress = Some(p)),
         approved: *s.approved.lock().unwrap(),
@@ -896,8 +1076,9 @@ impl Snapshot {
                 Health::Bad,
                 "Paused: is this right?",
                 format!(
-                    "A lot has changed on this computer since the last backup: {}. The copies on the laptop are safe and haven't been touched.",
-                    what.join(" and ")
+                    "A lot has changed on this computer since the last backup: {}. The copies on the {} are safe and haven't been touched.",
+                    what.join(" and "),
+                    if self.on_drive { "USB drive" } else { "laptop" }
                 ),
             );
         }
@@ -918,7 +1099,11 @@ impl Snapshot {
             }) => {
                 return s(
                     Health::Busy,
-                    "Backing up",
+                    if self.on_drive {
+                        "Copying to the USB drive"
+                    } else {
+                        "Backing up"
+                    },
                     format!(
                         "{} of {} · {} of {}",
                         count(*n),
@@ -1058,6 +1243,9 @@ impl Snapshot {
                 ),
             );
         }
+        if let Some((headline, detail)) = self.drive_wants(now) {
+            return s(Health::Notice, headline, detail);
+        }
         let mut d = format!("Last backup {when}, to {name}.");
         if !r.waiting.is_empty() {
             let n = r.waiting.len();
@@ -1068,6 +1256,58 @@ impl Snapshot {
             ));
         }
         s(Health::Good, "Everything is backed up", d)
+    }
+
+    /// What the USB drive needs from someone, if anything.
+    fn drive_wants(&self, now: i64) -> Option<(&'static str, String)> {
+        let d = self.config.drive.as_ref()?;
+        let laptop = "The laptop's copy is fine.";
+        if let Some(t) = &self.drive_trouble {
+            return Some(("The USB drive needs a look", format!("{t} {laptop}")));
+        }
+        if d.report.no_room_for > 0 {
+            return Some((
+                "The USB drive is full",
+                format!(
+                    "{} didn't fit. {laptop} Ask for help to get a bigger drive.",
+                    size(d.report.no_room_for)
+                ),
+            ));
+        }
+        if !d.report.problems.is_empty() {
+            return Some((
+                "Almost everything is on the USB drive",
+                format!("Some files couldn't be copied to it. {laptop}"),
+            ));
+        }
+        let days = (now - d.last.unwrap_or(d.since)) / DAY;
+        (days >= DRIVE_DAYS).then(|| {
+            (
+                "Please plug in the USB drive",
+                format!("It was last brought up to date {days} days ago. {laptop}"),
+            )
+        })
+    }
+
+    /// The USB drive's part, in a line.
+    pub fn drive_line(&self, now: i64) -> Option<String> {
+        let d = self.config.drive.as_ref()?;
+        if let Some(t) = &self.drive_trouble {
+            return Some(t.clone());
+        }
+        let there = self.drive_at.is_some();
+        Some(match d.last {
+            _ if self.on_drive && self.progress.is_some() => {
+                "Copying to it now. Please leave it plugged in.".into()
+            }
+            None if there => "The first copy starts soon.".into(),
+            None => "Plug it in to make the first copy.".into(),
+            Some(l) if there => format!("Last brought up to date {}.", ago(l, now)),
+            Some(l) => format!(
+                "Last brought up to date {}. It isn't plugged in now.",
+                ago(l, now)
+            ),
+        })
     }
 
     fn laptop_standing(&self, now: i64, s: &dyn Fn(Health, &str, String) -> Standing) -> Standing {
@@ -1184,6 +1424,17 @@ mod tests {
         assert_eq!(s.standing(0).health, Health::Notice);
         s.config.report.no_room_for = 5;
         assert_eq!(s.standing(0).headline, "The laptop is full");
+        s.config.report = Default::default();
+        s.config.drive = Some(Drive::default());
+        assert_eq!(s.standing(DAY).health, Health::Good);
+        // The USB drive asks in its turn, once the laptop's copy is fine.
+        s.config.last = Some(14 * DAY);
+        assert_eq!(
+            s.standing(14 * DAY).headline,
+            "Please plug in the USB drive"
+        );
+        assert_eq!(s.standing(17 * DAY).headline, "Please turn on the laptop");
+        s.config.last = Some(0);
         s.upheaval = Some(Upheaval {
             changed: 0,
             deleted: 500,

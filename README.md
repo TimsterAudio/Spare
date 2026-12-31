@@ -52,9 +52,19 @@ Back home, turn the laptop on, sooner or later. The main computer then asks one 
 
 Nothing depends on doing it promptly. This covers the folders being backed up; email and files saved elsewhere on the laptop don't come back.
 
+## A USB drive as well
+
+Plug one into the main computer, open **Settings**, choose **Use a USB drive** and click the drive. The same folders are then copied to it whenever it's plugged in, with or without the laptop: straight away, then every 30 minutes.
+
+- Everything goes in a folder called `Spare backup`, as ordinary files that open on any computer. The rest of the drive isn't touched.
+- Deleted and replaced files are kept for 60 days there too, and a sudden big change stops it in the same way.
+- Only the drive that was chosen is written to. Spare knows it again even if its letter changes.
+- Pulled out part way, it carries on next time. After two weeks without it, Spare asks for it.
+- The files on it aren't encrypted, so keep it somewhere safe. A drive formatted as FAT32 can't take files over 4 GB; exFAT can.
+
 ## A new or repaired main computer
 
-Open `spare.exe` on it and choose **This is my main computer**. On the laptop, choose **Settings**, then **Pair again**, and type the code. It then offers to put everything back in its usual place. Backups wait until that's finished.
+Open `spare.exe` on it and choose **This is my main computer**. On the laptop, choose **Settings**, then **Pair again**, and type the code. It then offers to put everything back in its usual place. Backups wait until that's finished. A USB drive has to be chosen again; what's on it stays.
 
 ## What it does with your files
 
@@ -84,4 +94,4 @@ Open the new `spare.exe` on each computer. It replaces the old one and keeps the
 
 ## Trying it out
 
-`SPARE_HOME=/some/folder cargo run` uses make-believe Documents, Pictures and so on inside that folder, and installs nothing. Two of them with different folders (and `SPARE_NAME`s) will find each other on one computer.
+`SPARE_HOME=/some/folder cargo run` uses make-believe Documents, Pictures and so on inside that folder, and installs nothing. Folders inside its `USB drives` folder stand for drives. Two of them with different folders (and `SPARE_NAME`s) will find each other on one computer.

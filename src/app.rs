@@ -8,10 +8,12 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, TextureHandle, ViewportCommand};
 use spare_core::config::Role;
+use spare_core::drive;
 use spare_core::engine::{Engine, Health, Snapshot, Standing};
 use spare_core::now_ms;
 use spare_core::sender::Folder;
 
+use crate::screens::{picture, Picture};
 use crate::tray::{self, Click, Tray};
 use crate::{theme, windows};
 
@@ -20,6 +22,7 @@ pub enum Page {
     Home,
     Folders,
     Settings,
+    Drive,
 }
 
 /// Sizes of folders, counted in the background: files and bytes.
@@ -34,6 +37,8 @@ pub enum Sure {
     Bring,
     /// Not putting an old computer's files on this one.
     Afresh,
+    /// Not copying to the USB drive any more.
+    Drive,
 }
 
 pub struct App {
@@ -48,11 +53,15 @@ pub struct App {
     pub chosen: Option<Vec<(Folder, bool)>>,
     pub chosen_note: Option<String>,
     pub sizes: Sizes,
+    /// The USB drives plugged in, looked for while they're on show.
+    pub drives: Arc<Mutex<Option<Vec<drive::Found>>>>,
+    pub looked: Option<Instant>,
+    pub drive_note: Option<String>,
     pub sure: Option<Sure>,
     pub asking: Option<Receiver<Result<(), String>>>,
     pub asked: Option<String>,
     pub problem: Option<String>,
-    pub pictures: [TextureHandle; 2],
+    pub pictures: [TextureHandle; 3],
     marks: HashMap<Health, TextureHandle>,
     tray: Option<Tray>,
     tray_role: Option<Role>,
@@ -104,8 +113,9 @@ impl App {
         };
         App {
             pictures: [
-                load("desktop", crate::screens::picture(false), 144),
-                load("laptop", crate::screens::picture(true), 144),
+                load("desktop", picture(Picture::Desktop), 144),
+                load("laptop", picture(Picture::Laptop), 144),
+                load("usb", picture(Picture::Drive), 144),
             ],
             marks: [Health::Good, Health::Busy, Health::Notice, Health::Bad]
                 .into_iter()
@@ -120,6 +130,9 @@ impl App {
             chosen: None,
             chosen_note: None,
             sizes: Default::default(),
+            drives: Default::default(),
+            looked: None,
+            drive_note: None,
             sure: None,
             asking: None,
             asked: None,

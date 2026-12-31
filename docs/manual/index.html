@@ -55,9 +55,9 @@ table { width: 100%; border-collapse: collapse; } td, th { text-align: left; ver
   <div class="name"><svg viewBox="0 0 100 100"><use href="#tyre"/></svg>Spare</div>
   <div class="what">User manual</div>
   <p class="lead">Keeps a second copy of your files on another computer, like a spare tyre: there if you ever need it.</p>
-  <img class="shot" style="width:80%" src="img/home.webp" alt="Spare's window on the main computer, saying Everything is backed up">
+  <img class="shot" style="width:73%" src="img/home.webp" alt="Spare's window on the main computer, saying Everything is backed up">
   <ul class="toc"><!--TOC--></ul>
-  <small>For Spare 0.2 on Windows 10 and 11</small>
+  <small>For Spare 0.3 on Windows 10 and 11</small>
 </section>
 
 <section id="short">
@@ -97,13 +97,15 @@ table { width: 100%; border-collapse: collapse; } td, th { text-align: left; ver
   <p>A lot of files have changed or gone at once, so Spare has stopped before touching the laptop's copies.</p>
   <ul>
     <li><b>You had a big tidy-up?</b> Press <b>Yes, carry on</b>.</li>
-    <li><b>You weren't expecting it?</b> Press nothing. Leave the laptop turned off, and ask for help. Something may be wrong with the computer, and your copies are safe while Spare is paused.</li>
+    <li><b>You weren't expecting it?</b> Press nothing. Leave the laptop turned off, unplug the USB drive if you have one, and ask for help. Something may be wrong with the computer, and your copies are safe while Spare is paused.</li>
   </ul>
   <h2 style="break-before:page;margin-top:0">Other messages</h2>
   <table>
     <tr><td>Almost everything is backed up</td><td>A few files couldn't be copied. Spare lists them and keeps trying. If it stays like this for days, ask for help.</td></tr>
     <tr><td>Files in use go next time</td><td>Those files were open. Close them when you've finished; the next backup copies them.</td></tr>
     <tr><td>The laptop is full</td><td>Ask for help to make some room on the laptop.</td></tr>
+    <tr><td>Please plug in the USB drive</td><td>It hasn't been plugged in for two weeks. Plug it into the main computer and leave it until the sign goes green.</td></tr>
+    <tr><td>The USB drive needs a look</td><td>It was probably unplugged too soon. Plug it in again. If the message stays, ask for help.</td></tr>
     <tr><td>You worked on files on the laptop</td><td>See "When you're home again", two pages on.</td></tr>
   </table>
 </section>
@@ -167,9 +169,10 @@ table { width: 100%; border-collapse: collapse; } td, th { text-align: left; ver
     <li>On the <b>new computer</b>, open <code>spare.exe</code> and choose <b>This is my main computer</b>.</li>
     <li>Type the code.</li>
     <li>Press <b>Put my files here</b>.
-      <img class="shot" style="width:80%" src="img/restore.webp" alt="Spare offering to put the files on a new computer"></li>
+      <img class="shot" style="width:62%" src="img/restore.webp" alt="Spare offering to put the files on a new computer"></li>
   </ol>
   <p>Leave both computers on until Spare shows the green tick. With a lot of photos that can take hours. After that, backups carry on as before.</p>
+  <p><b>If you use a USB drive</b>, choose it again afterwards: <b>Settings</b>, then <b>Use a USB drive</b>.</p>
   <div class="note"><p><b>Spare copies files, not programs.</b> Word, your email and other programs have to be installed on the new computer separately.</p></div>
 </section>
 
@@ -213,6 +216,25 @@ table { width: 100%; border-collapse: collapse; } td, th { text-align: left; ver
   </ul>
 </section>
 
+<section id="usb" data-toc="Another copy on a USB drive">
+  <h1>Another copy on a USB drive</h1>
+  <p class="lead">If you like, Spare can copy the same folders to a USB drive as well. Then there are two spares.</p>
+  <h2 style="margin-top:0">Setting it up, once</h2>
+  <ol class="steps">
+    <li>Plug the USB drive into the <b>main computer</b>.</li>
+    <li>Open Spare. Press <b>Settings</b>, then <b>Use a USB drive</b>.</li>
+    <li>Click your drive. That's all: the copying starts by itself.
+      <img class="shot" style="width:78%" src="img/drive.webp" alt="Spare asking which USB drive to use"></li>
+  </ol>
+  <h2>After that</h2>
+  <ul>
+    <li><b>Leave it plugged in</b>, or plug it in now and then. Spare brings it up to date each time, even if the laptop is off.</li>
+    <li><b>To take it out,</b> wait until the sign by the clock isn't violet.</li>
+    <li><b>To open a file on it,</b> open the drive, then the folder <b>Spare backup</b>. Your usual folders are inside.</li>
+  </ul>
+  <div class="note"><p><b>Keep the drive somewhere safe.</b> Anyone who has it can open the files on it. Anything else on the drive is left alone.</p></div>
+</section>
+
 <section id="helper" data-toc="For the person who helps">
   <h1>For the person who helps</h1>
   <h2 style="margin-top:0">If something isn't working</h2>
@@ -222,23 +244,26 @@ table { width: 100%; border-collapse: collapse; } td, th { text-align: left; ver
     <tr><td>Files "only in OneDrive"</td><td>They aren't on the main computer, so Spare leaves them out and says how many. In File Explorer, right-click the folder and choose <b>Always keep on this device</b>.</td></tr>
     <tr><td>Different versions of Spare</td><td>Spare says which computer to update.</td></tr>
     <tr><td>The laptop is full</td><td>Spare leaves 2 GB free, and drops the oldest kept versions to make room. Beyond that, clear some space or protect fewer folders.</td></tr>
+    <tr><td>"This drive can't take files over 4 GB"</td><td>The USB drive uses an old format (FAT32). Copy anything else off it, format it as <b>exFAT</b> in Windows, which erases it, and choose it again in Spare.</td></tr>
   </table>
-  <h2>Changing things</h2>
+  <h2 style="break-before:page;margin-top:0">Changing things</h2>
   <table class="small">
     <tr><td>Which folders are copied</td><td><b>Settings › Choose folders</b> on the main computer. Unticking one stops copying it; the copy on the laptop stays.</td></tr>
     <tr><td>Updating Spare</td><td>Download the new <code>spare.exe</code> from github.com/TimsterAudio/Spare (Releases) and open it on both computers. Settings are kept.</td></tr>
     <tr><td>Changing the laptop</td><td>Set up the new laptop, then <b>Settings › Pair again</b> on the main computer.</td></tr>
+    <tr><td>Changing the USB drive</td><td><b>Settings › Use another drive</b>, or <b>Stop using it</b>. The files on the old one stay.</td></tr>
     <tr><td>Removing Spare</td><td><b>Settings › Stop</b> on each computer. No files are removed.</td></tr>
   </table>
-  <h2 style="break-before:page;margin-top:0">How it works</h2>
+  <h2>How it works</h2>
   <ul class="small">
     <li>It looks for the laptop every 30 seconds. It backs up when the laptop appears, then every 30 minutes.</li>
     <li>Backups go one way, to the laptop. Files come back only when someone at the main computer says so.</li>
     <li>It pauses if 40 or more files, and a quarter of them all, change or vanish at once, or if everything has gone.</li>
     <li>The sign turns amber after 3 days without a backup, and red after 14.</li>
+    <li>A USB drive is kept up to date the same way: when it's plugged in, then every 30 minutes. Only the drive that was chosen is ever written to. Files don't come back from it by themselves.</li>
     <li>The two computers talk directly, encrypted. Nothing goes over the internet, and there's no account or password.</li>
   </ul>
-  <h2>What isn't copied</h2>
+  <h2 style="break-before:page;margin-top:0">What isn't copied</h2>
   <ul class="small">
     <li>Programs, Windows itself, and programs' settings. This is not a full copy of the computer.</li>
     <li>Email and browser favourites, unless they're files inside a chosen folder. An Outlook data file is copied only while Outlook is closed.</li>
@@ -249,10 +274,11 @@ table { width: 100%; border-collapse: collapse; } td, th { text-align: left; ver
     <tr><td>Old versions, on the laptop</td><td><code>Spare kept files\Old versions</code> in the user's folder, by date. Cleared after 60 days. A file saved many times in a day is kept once for that day.</td></tr>
     <tr><td>Changed on both, on the laptop</td><td><code>Spare kept files\Changed on this laptop</code>. Never cleared by Spare.</td></tr>
     <tr><td>Replaced by a bring-back, on the main computer</td><td><code>Spare kept files\Before bringing back</code>. Cleared after 60 days.</td></tr>
+    <tr><td>On the USB drive</td><td><code>Spare backup</code>, with a <code>Spare kept files</code> of its own. If the drive fills up, the oldest kept versions go first.</td></tr>
     <tr><td>The program</td><td><code>%LOCALAPPDATA%\Programs\Spare</code></td></tr>
     <tr><td>Settings and records</td><td><code>%LOCALAPPDATA%\Spare</code></td></tr>
   </table>
-  <div class="note"><h3 style="margin-top:0">One laptop is one copy</h3><p>A fire or burglary could take both computers. For photos and papers that can't be replaced, keep another copy somewhere else as well.</p></div>
+  <div class="note"><h3 style="margin-top:0">Keep one copy somewhere else</h3><p>A fire or burglary could take both computers, and a virus can spoil a USB drive that's plugged in. The safest place for the drive between copies is unplugged, in another building.</p></div>
 </section>
 </body>
 </html>

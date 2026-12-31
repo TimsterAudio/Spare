@@ -8,11 +8,12 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use spare_core::bring::{self, Bringer, Brought, Item, Kind};
-use spare_core::config::Role;
+use spare_core::config::{Config, Peer, Role};
+use spare_core::drive;
 use spare_core::engine::{Engine, Health};
 use spare_core::proto::Place;
 use spare_core::secure::Link;
-use spare_core::sender::{hello, Folder, Report, Sender, Stop, Upheaval};
+use spare_core::sender::{hello, Folder, Report, Sender, Stop, To, Upheaval};
 use spare_core::vault::{Places, Vault};
 use spare_core::{receiver, scan, secure};
 use tempfile::TempDir;
@@ -57,6 +58,7 @@ impl Pair {
         self.visit(|link| {
             Sender {
                 link,
+                to: To::Laptop,
                 cancel: &AtomicBool::new(false),
                 progress: &mut |_| {},
                 approved: self.approved,
@@ -655,4 +657,209 @@ fn a_kept_file_put_back_on_the_laptop_is_offered() {
     assert_eq!(fs::read(p.d("Documents/letter.txt")).unwrap(), b"Dear bank");
     let tax = p.d("Documents/tax/2025/return.pdf");
     assert_eq!(fs::read(tax).unwrap(), b"numbers");
+}
+
+// ---------------------------------------------------------------- USB drive
+
+/// Plugs in a make-believe drive, and gets it ready.
+fn plug_in(p: &Pair, name: &str) -> drive::Found {
+    let places = Places::under(p.desktop.path());
+    let look = || {
+        let mut all = drive::plugged_in(&places).into_iter();
+        all.find(|f| f.name == name).unwrap()
+    };
+    fs::create_dir_all(p.d("USB drives").join(name)).unwrap();
+    drive::take(&look(), "dad").unwrap();
+    look()
+}
+
+fn to_drive(p: &Pair, d: &drive::Found) -> Result<Report, Stop> {
+    let go = AtomicBool::new(false);
+    drive::back_up(d, &p.folders(), &go, p.approved, &mut |_| {})
+}
+
+#[test]
+fn a_usb_drive_holds_the_same_files() {
+    let p = filled();
+    let d = plug_in(&p, "Stick");
+    write(d.root.join("holiday.txt"), "not Spare's", 1000);
+    let r = to_drive(&p, &d).unwrap();
+    assert_eq!((r.copied, r.files, r.is_complete()), (5, 5, true));
+    let on = |f: &str| d.folder().join(f);
+    for f in ["Documents", "My photos"] {
+        assert_eq!(tree(&p.d(f)), tree(&on(f)), "{f}");
+    }
+    assert_eq!(to_drive(&p, &d).unwrap().copied, 0);
+
+    // What's replaced or deleted is kept.
+    write(p.d("Documents/letter.txt"), "Dear bank, again", 500);
+    fs::remove_file(p.d("My photos/film.mp4")).unwrap();
+    let r = to_drive(&p, &d).unwrap();
+    assert_eq!((r.copied, r.deleted), (1, 1));
+    let kept = tree(&on("Spare kept files/Old versions"));
+    let names: Vec<&str> = kept.keys().map(|k| k.split_once('/').unwrap().1).collect();
+    assert_eq!(names, ["Documents/letter.txt", "My photos/film.mp4"]);
+    // The rest of the drive is left alone.
+    assert_eq!(
+        fs::read_to_string(d.root.join("holiday.txt")).unwrap(),
+        "not Spare's"
+    );
+}
+
+#[test]
+fn a_copy_spoilt_on_the_drive_is_put_right_and_kept() {
+    let p = filled();
+    let d = plug_in(&p, "Stick");
+    to_drive(&p, &d).unwrap();
+    let copy = d.folder().join("Documents/letter.txt");
+    write(copy.clone(), "scribble", 10);
+    write(d.folder().join("Documents/extra.txt"), "extra", 10);
+    let r = to_drive(&p, &d).unwrap();
+    assert_eq!((r.copied, r.deleted, r.offer.len()), (1, 0, 0));
+    assert_eq!(fs::read_to_string(copy).unwrap(), "Dear bank");
+    let kept = tree(&d.folder().join("Spare kept files/Changed on this drive"));
+    assert_eq!(kept.values().next().unwrap(), b"scribble");
+    assert!(d.folder().join("Documents/extra.txt").exists());
+    // Nothing came the other way.
+    assert!(!p.d("Documents/extra.txt").exists());
+}
+
+#[test]
+fn a_big_change_stops_the_drive_too() {
+    let p = filled();
+    let d = plug_in(&p, "Stick");
+    to_drive(&p, &d).unwrap();
+    for f in ["Documents", "My photos"] {
+        fs::remove_dir_all(p.d(f)).unwrap();
+        fs::create_dir_all(p.d(f)).unwrap();
+    }
+    assert!(matches!(to_drive(&p, &d), Err(Stop::Upheaval(_))));
+    assert_eq!(tree(&d.folder().join("Documents")).len(), 3);
+}
+
+#[test]
+fn a_drive_from_an_old_computer_loses_nothing() {
+    let old = filled();
+    let d = plug_in(&old, "Stick");
+    to_drive(&old, &d).unwrap();
+    // A new computer, with one letter in common and nothing else.
+    let new = Pair::new();
+    write(new.d("Documents/letter.txt"), "Dear bank", 1000);
+    fs::create_dir_all(new.d("My photos")).unwrap();
+    let mark = drive::take(&d, "the new one").unwrap();
+    assert_ne!(Some(&mark), d.mark.as_ref());
+    let d = drive::Found {
+        mark: Some(mark),
+        ..d
+    };
+    let r = to_drive(&new, &d).unwrap();
+    assert_eq!((r.copied, r.deleted), (0, 0));
+    assert_eq!(tree(&d.folder().join("My photos")).len(), 2);
+}
+
+#[test]
+fn a_damaged_record_on_the_drive_only_costs_time() {
+    let p = filled();
+    let d = plug_in(&p, "Stick");
+    to_drive(&p, &d).unwrap();
+    let rec = d.folder().join(".spare/record.jsonl");
+    let mut b = fs::read(&rec).unwrap();
+    let n = b.len();
+    b[n / 2..].fill(0xff);
+    fs::write(&rec, b).unwrap();
+    let r = to_drive(&p, &d).unwrap();
+    assert_eq!((r.copied, r.deleted, r.is_complete()), (0, 0, true));
+    assert!(!d.folder().join("Spare kept files").exists());
+}
+
+#[test]
+fn a_file_too_big_for_the_drive_is_named() {
+    let p = filled();
+    let mut d = plug_in(&p, "Stick");
+    d.biggest = 1_000_000;
+    let r = to_drive(&p, &d).unwrap();
+    assert_eq!((r.copied, r.no_room_for), (4, 0));
+    assert!(r.problems[0].starts_with("film.mp4"), "{r:?}");
+}
+
+/// The desktop's engine by itself, its laptop away.
+fn desktop_alone(p: &Pair) -> Engine {
+    let dir = p.d("data");
+    let mut c = Config::load(&dir).unwrap();
+    c.role = Some(Role::Main);
+    c.folders = p.folders();
+    c.peer = Some(Peer {
+        name: "LAPTOP".into(),
+        key: secure::new_keys().public,
+        addr: None,
+    });
+    c.save(&dir).unwrap();
+    let port = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = port.local_addr().unwrap().port();
+    Engine::start(dir, Places::under(p.desktop.path()), port, Box::new(|| {})).unwrap()
+}
+
+#[test]
+fn the_engine_copies_to_a_drive_without_the_laptop() {
+    let p = filled();
+    fs::create_dir_all(p.d("USB drives/Stick")).unwrap();
+    let e = desktop_alone(&p);
+    let found = drive::plugged_in(e.places()).remove(0);
+    e.use_drive(&found).unwrap();
+    let last = |s: &spare_core::engine::Snapshot| s.config.drive.as_ref().and_then(|d| d.last);
+    wait(&e, "the drive", |s| last(s).is_some());
+    let copies = found.folder().join("Documents");
+    assert_eq!(tree(&copies), tree(&p.d("Documents")));
+
+    // Unplugged, then back under another letter: the same drive.
+    fs::rename(p.d("USB drives/Stick"), p.d("elsewhere")).unwrap();
+    write(p.d("Documents/new.txt"), "new", 100);
+    e.back_up_now();
+    wait(&e, "it to go", |s| s.drive_at.is_none());
+    fs::create_dir_all(p.d("USB drives/Another")).unwrap();
+    fs::rename(p.d("elsewhere"), p.d("USB drives/Z")).unwrap();
+    e.back_up_now();
+    let copy = p.d("USB drives/Z/Spare backup/Documents/new.txt");
+    wait(&e, "the new file", |_| copy.exists());
+    // Another drive is never written to unasked.
+    assert!(tree(&p.d("USB drives/Another")).is_empty());
+}
+
+#[test]
+fn a_drive_waits_while_files_are_being_put_back() {
+    let p = filled();
+    let d = plug_in(&p, "Stick");
+    to_drive(&p, &d).unwrap();
+    let e = desktop_alone(&p);
+    e.restore();
+    e.use_drive(&d).unwrap();
+    e.set_folders(p.folders());
+    wait(&e, "the drive to be seen", |s| s.drive_at.is_some());
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(e.snapshot().config.drive.unwrap().last, None);
+}
+
+/// Windows won't move a folder that's in use, so there it can't be pretended.
+#[cfg(not(windows))]
+#[test]
+fn a_drive_pulled_out_midway_carries_on_later() {
+    let p = filled();
+    let d = plug_in(&p, "Stick");
+    let go = AtomicBool::new(false);
+    let mut out = false;
+    let r = drive::back_up(&d, &p.folders(), &go, None, &mut |x| {
+        if matches!(x, spare_core::sender::Progress::Copying { .. }) && !out {
+            out = true;
+            fs::rename(&d.root, p.d("pocket")).unwrap();
+        }
+    });
+    assert!(
+        matches!(&r, Err(Stop::Lost(e)) if e.kind() == std::io::ErrorKind::NotFound),
+        "{r:?}"
+    );
+    // On a real computer nothing's left where the drive was.
+    let _ = fs::remove_dir_all(&d.root);
+    fs::rename(p.d("pocket"), &d.root).unwrap();
+    assert!(to_drive(&p, &d).unwrap().is_complete());
+    assert_eq!(tree(&p.d("My photos")), tree(&d.folder().join("My photos")));
 }

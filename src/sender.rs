@@ -186,8 +186,27 @@ struct Sent {
     stat: Stat,
 }
 
+/// What the copies are going to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum To {
+    /// Someone may work on the files there, so theirs are left and offered.
+    Laptop,
+    /// Only a copy: anything that differs is put right (and kept).
+    Drive,
+}
+
+impl To {
+    fn name(self) -> &'static str {
+        match self {
+            To::Laptop => "on the laptop",
+            To::Drive => "on the USB drive",
+        }
+    }
+}
+
 pub struct Sender<'a> {
     pub link: &'a mut Link,
+    pub to: To,
     pub cancel: &'a AtomicBool,
     pub progress: &'a mut dyn FnMut(Progress),
     /// An upheaval the person said yes to.
@@ -205,6 +224,7 @@ impl Sender<'_> {
 
     /// Runs one backup of `folders`, after [`hello`].
     pub fn run(&mut self, folders: &[Folder]) -> Result<Report, Stop> {
+        let on = self.to.name();
         let mut report = Report::default();
         let mut jobs = Vec::new();
         let mut deletes = Vec::new();
@@ -230,9 +250,7 @@ impl Sender<'_> {
             let (files, loose) = match answer(self.link)? {
                 Reply::List { files, loose } => (files, loose),
                 Reply::No(why) => {
-                    report
-                        .problems
-                        .push(format!("{label}: {why} (on the laptop)"));
+                    report.problems.push(format!("{label}: {why} ({on})"));
                     continue;
                 }
                 r => return odd(r),
@@ -258,7 +276,7 @@ impl Sender<'_> {
                         let same = e.size == stat.size && e.mtime == stat.mtime;
                         match e.held {
                             Held::Same if same => continue,
-                            Held::Changed if same => {
+                            Held::Changed if same && self.to == To::Laptop => {
                                 match e.worked_on {
                                     Some(now) => report.offer.push(Item {
                                         place: f.place.clone(),
@@ -272,6 +290,7 @@ impl Sender<'_> {
                                 }
                                 continue;
                             }
+                            Held::Changed if same => Kind::Send { unless: None },
                             Held::Missing => Kind::Send { unless: None },
                             held => {
                                 up.changed += 1;
@@ -302,7 +321,8 @@ impl Sender<'_> {
                     kind,
                 });
             }
-            for l in loose.into_values().filter(|l| l.new && here.knows(&l.path)) {
+            loose.retain(|_, l| self.to == To::Laptop && l.new && here.knows(&l.path));
+            for l in loose.into_values() {
                 report.offer.push(Item {
                     place: f.place.clone(),
                     path: l.path,
@@ -332,9 +352,7 @@ impl Sender<'_> {
             })?;
             match answer(self.link)? {
                 Reply::Done => report.deleted += 1,
-                Reply::No(why) => report
-                    .problems
-                    .push(format!("{path}: {why} (on the laptop)")),
+                Reply::No(why) => report.problems.push(format!("{path}: {why} ({on})")),
                 r => return odd(r),
             }
         }
@@ -343,21 +361,23 @@ impl Sender<'_> {
         jobs.sort_by_key(|j| j.stat.size);
         self.copy(jobs, &mut report)?;
 
-        self.link.send(&Ask::Asides)?;
-        match answer(self.link)? {
-            Reply::Asides(a) => report.offer.extend(
-                a.into_iter()
-                    .filter(|a| folders.iter().any(|f| f.place == a.place))
-                    .map(|a| Item {
-                        place: a.place,
-                        path: a.path,
-                        stat: a.stat,
-                        kind: Made::Both,
-                        base: None,
-                        aside: Some(a.at),
-                    }),
-            ),
-            r => return odd(r),
+        if self.to == To::Laptop {
+            self.link.send(&Ask::Asides)?;
+            match answer(self.link)? {
+                Reply::Asides(a) => report.offer.extend(
+                    a.into_iter()
+                        .filter(|a| folders.iter().any(|f| f.place == a.place))
+                        .map(|a| Item {
+                            place: a.place,
+                            path: a.path,
+                            stat: a.stat,
+                            kind: Made::Both,
+                            base: None,
+                            aside: Some(a.at),
+                        }),
+                ),
+                r => return odd(r),
+            }
         }
 
         self.link.send(&Ask::Finish {
@@ -372,6 +392,7 @@ impl Sender<'_> {
     }
 
     fn copy(&mut self, jobs: Vec<Job>, report: &mut Report) -> Result<(), Stop> {
+        let on = self.to.name();
         let of_files = jobs.len() as u64;
         let of_bytes: u64 = jobs.iter().map(|j| j.stat.size).sum();
         let (mut files, mut bytes) = (0u64, 0u64);
@@ -468,9 +489,7 @@ impl Sender<'_> {
                         continue;
                     }
                     Reply::No(why) => {
-                        report
-                            .problems
-                            .push(format!("{}: {why} (on the laptop)", job.path));
+                        report.problems.push(format!("{}: {why} ({on})", job.path));
                         continue;
                     }
                     r => return odd(r),
@@ -537,6 +556,7 @@ impl Sender<'_> {
         if flying.len() <= limit {
             return Ok(());
         }
+        let on = self.to.name();
         self.link.flush()?;
         while flying.len() > limit / 2 {
             let Some(s) = flying.pop_front() else { break };
@@ -546,9 +566,7 @@ impl Sender<'_> {
                     report.copied_bytes += s.stat.size;
                 }
                 Reply::No(_) if s.stat.mtime == -1 => report.waiting.push(s.path),
-                Reply::No(why) => report
-                    .problems
-                    .push(format!("{}: {why} (on the laptop)", s.path)),
+                Reply::No(why) => report.problems.push(format!("{}: {why} ({on})", s.path)),
                 Reply::Full => report.no_room_for += s.stat.size.max(1),
                 r => return odd(r),
             }

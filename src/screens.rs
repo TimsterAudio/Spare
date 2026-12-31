@@ -1,6 +1,7 @@
 //! The screens. Each asks for one thing at a time.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, vec2, Align, Color32, CornerRadius, Layout, Sense, Ui};
 use spare_core::bring::{Item, Kind, SHELF};
@@ -9,8 +10,8 @@ use spare_core::engine::{ago, count, files, size, Health, Snapshot};
 use spare_core::now_ms;
 use spare_core::proto::Place;
 use spare_core::sender::{Folder, Progress};
-use spare_core::vault::{Places, KEPT};
-use spare_core::{find, scan, KEEP_DAYS};
+use spare_core::vault::{plain, Places, KEPT};
+use spare_core::{drive, find, scan, KEEP_DAYS};
 
 use crate::app::{App, Page, Sure};
 use crate::theme;
@@ -51,6 +52,9 @@ impl App {
         if self.page == Page::Settings {
             return self.settings(ui, s);
         }
+        if self.page == Page::Drive {
+            return self.drive(ui, s);
+        }
         match s.config.role {
             Some(Role::Main) if s.config.peer.is_none() => self.pair(ui, s),
             Some(Role::Main) if s.config.folders.is_empty() && !s.config.holding.is_empty() => {
@@ -74,7 +78,11 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.page != Page::Home {
                     if button(ui, "Back", false, true) {
-                        self.page = Page::Home;
+                        self.page = if self.page == Page::Drive {
+                            Page::Settings
+                        } else {
+                            Page::Home
+                        };
                         self.sure = None;
                         self.chosen = None;
                     }
@@ -564,12 +572,146 @@ impl App {
                 );
             }
         });
+        if let (Some(d), Some(line)) = (&s.config.drive, s.drive_line(now_ms())) {
+            sheet(ui, |ui| {
+                text(ui, "USB drive", theme::display(22.0), p.ink);
+                para(ui, line);
+                short_list(ui, &d.report.problems);
+            });
+        }
         if !r.problems.is_empty() {
             sheet(ui, |ui| {
                 text(ui, "Not copied", theme::display(22.0), p.ink);
                 short_list(ui, &r.problems);
             });
         }
+    }
+
+    /// Choosing the USB drive.
+    fn drive(&mut self, ui: &mut Ui, s: &Snapshot) {
+        let p = pal(ui);
+        heading(ui, "Which USB drive?");
+        para(
+            ui,
+            "The same folders are copied to it whenever it's plugged in. What's on the drive already stays there.",
+        );
+        if self
+            .looked
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(2))
+        {
+            self.looked = Some(Instant::now());
+            let (drives, ctx) = (self.drives.clone(), ui.ctx().clone());
+            let places = self.engine.places().clone();
+            std::thread::spawn(move || {
+                let now = drive::plugged_in(&places);
+                *drives.lock().unwrap() = Some(now);
+                ctx.request_repaint();
+            });
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
+        let drives = self.drives.lock().unwrap().clone().unwrap_or_default();
+        if drives.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(24.0).color(p.trace));
+                para(ui, "Plug the USB drive into this computer…");
+            });
+        }
+        let sizes: Vec<_> = s
+            .config
+            .folders
+            .iter()
+            .map(|f| self.size_of(ui.ctx(), &f.path))
+            .collect();
+        let total: u64 = sizes.iter().flatten().map(|s| s.1).sum();
+        let pic = self.pictures[2].clone();
+        for d in &drives {
+            // One used before has most of the files on it already.
+            let small = d.mark.is_none() && total > d.free;
+            let about = if small {
+                format!(
+                    "Too small: your files are {}, and it has {} free.",
+                    size(total),
+                    size(d.free)
+                )
+            } else {
+                format!("{} free", size(d.free))
+            };
+            if choice(ui, &pic, &d.name, &about, 104.0) && !small {
+                match self.engine.use_drive(d) {
+                    Ok(()) => {
+                        self.drive_note = None;
+                        self.page = Page::Home;
+                    }
+                    Err(e) => {
+                        self.drive_note = Some(format!(
+                            "Spare can't write on that drive ({}). Try another one.",
+                            plain(&e)
+                        ))
+                    }
+                }
+            }
+        }
+        if let Some(n) = &self.drive_note {
+            notice(ui, n);
+        }
+        muted(
+            ui,
+            "Anyone who has the drive can open the files on it, so keep it somewhere safe.",
+        );
+    }
+
+    /// The USB drive's part of the settings.
+    fn drive_settings(&mut self, ui: &mut Ui, s: &Snapshot) {
+        let p = pal(ui);
+        sheet(ui, |ui| {
+            text(ui, "USB drive", theme::display(22.0), p.ink);
+            let Some(d) = &s.config.drive else {
+                para(ui, "Spare can keep another copy on a USB drive.");
+                if button(ui, "Use a USB drive", false, true) {
+                    self.look_for_drives();
+                }
+                return;
+            };
+            para(ui, format!("Copying to {}.", d.name));
+            if self.sure == Some(Sure::Drive) {
+                para(
+                    ui,
+                    "Spare will stop copying to it. The files on the drive stay there.",
+                );
+                ui.horizontal(|ui| {
+                    if button(ui, "Yes, stop copying", false, true) {
+                        self.engine.leave_drive();
+                        self.sure = None;
+                    }
+                    if button(ui, "Never mind", false, true) {
+                        self.sure = None;
+                    }
+                });
+                return;
+            }
+            ui.horizontal(|ui| {
+                if let Some(at) = &s.drive_at {
+                    if button(ui, "Show the files", false, true) {
+                        windows::open_folder(at);
+                    }
+                }
+                if button(ui, "Use another drive", false, true) {
+                    self.look_for_drives();
+                }
+                if button(ui, "Stop using it", false, true) {
+                    self.sure = Some(Sure::Drive);
+                }
+            });
+        });
+    }
+
+    fn look_for_drives(&mut self) {
+        *self.drives.lock().unwrap() = None;
+        self.looked = None;
+        self.drive_note = None;
+        self.sizes.lock().unwrap().clear();
+        self.sure = None;
+        self.page = Page::Drive;
     }
 
     /// What to do with the work done on the laptop.
@@ -789,6 +931,9 @@ impl App {
                 }
             });
         }
+        if main && !s.config.folders.is_empty() {
+            self.drive_settings(ui, s);
+        }
         sheet(ui, |ui| {
             let (title, other) = if main {
                 ("The laptop", "laptop")
@@ -932,8 +1077,16 @@ fn tyre(ui: &mut Ui, size: f32, c: Color32) {
     ui.painter().circle_filled(r.center(), size * 0.13, c);
 }
 
-/// A computer (or a laptop), in white to be tinted, 144 pixels across.
-pub fn picture(laptop: bool) -> Vec<u8> {
+/// What a picture shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Picture {
+    Desktop,
+    Laptop,
+    Drive,
+}
+
+/// One of them, in white to be tinted, 144 pixels across.
+pub fn picture(of: Picture) -> Vec<u8> {
     const N: usize = 144;
     // Distance outside a rounded box.
     let block = |x: f32, y: f32, l: f32, t: f32, r: f32, b: f32, round: f32| {
@@ -946,14 +1099,22 @@ pub fn picture(laptop: bool) -> Vec<u8> {
     for y in 0..N {
         for x in 0..N {
             let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
-            let d = if laptop {
-                let screen = (block(x, y, 26., 28., 118., 96., 7.) + 4.).abs() - 4.;
-                screen.min(block(x, y, 8., 101., 136., 112., 5.))
-            } else {
-                let screen = (block(x, y, 12., 20., 132., 100., 7.) + 4.).abs() - 4.;
-                screen
-                    .min(block(x, y, 66., 98., 78., 118., 1.))
-                    .min(block(x, y, 44., 114., 100., 123., 4.))
+            let d = match of {
+                Picture::Laptop => {
+                    let screen = (block(x, y, 26., 28., 118., 96., 7.) + 4.).abs() - 4.;
+                    screen.min(block(x, y, 8., 101., 136., 112., 5.))
+                }
+                Picture::Desktop => {
+                    let screen = (block(x, y, 12., 20., 132., 100., 7.) + 4.).abs() - 4.;
+                    screen
+                        .min(block(x, y, 66., 98., 78., 118., 1.))
+                        .min(block(x, y, 44., 114., 100., 123., 4.))
+                }
+                Picture::Drive => {
+                    let plug = (block(x, y, 52., 14., 92., 50., 3.) + 4.).abs() - 4.;
+                    let body = (block(x, y, 38., 46., 106., 130., 9.) + 4.).abs() - 4.;
+                    plug.min(body).min(block(x, y, 66., 62., 78., 82., 5.))
+                }
             };
             let a = (0.5 - d).clamp(0., 1.);
             out.extend([255, 255, 255, (a * 255.) as u8]);
@@ -1016,6 +1177,7 @@ fn place_for(p: &Places, dir: &Path, now: &[(Folder, bool)]) -> Result<Folder, O
     let bad = dir.parent().is_none()
         || inside(&p.home, dir)
         || inside(dir, &p.kept())
+        || drive::is_inside(dir)
         || now
             .iter()
             .any(|(f, _)| inside(dir, &f.path) || inside(&f.path, dir));
@@ -1068,6 +1230,9 @@ fn refusal(p: &Places, dir: &Path, now: &[(Folder, bool)]) -> String {
     }
     if let Some((f, _)) = now.iter().find(|(f, _)| inside(&f.path, dir)) {
         return format!("{} is inside that folder and on the list by itself. Pick the other folders one by one.", f.place.label());
+    }
+    if drive::is_inside(dir) {
+        return "That's where Spare keeps its copies on the USB drive.".into();
     }
     if inside(dir, &p.kept()) {
         return format!("\"{KEPT}\" is Spare's own folder.");

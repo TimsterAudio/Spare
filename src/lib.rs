@@ -5,11 +5,13 @@
 //! connects over an encrypted link ([`secure`]) and copies what changed. The
 //! copy goes one way, except when the person at the desktop asks for work
 //! done on the laptop to be brought back ([`bring`]). What the laptop holds, and the old versions it keeps, are
-//! in [`vault`]. [`engine`] runs it all on background threads and gives the
+//! in [`vault`]. A USB drive can hold a second copy, kept the same way
+//! ([`drive`]). [`engine`] runs it all on background threads and gives the
 //! window a [`engine::Snapshot`] to draw.
 
 pub mod bring;
 pub mod config;
+pub mod drive;
 pub mod engine;
 pub mod find;
 pub mod proto;
