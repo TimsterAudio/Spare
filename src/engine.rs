@@ -675,7 +675,7 @@ fn see_to_drive(s: &Shared, turn: &mut Turn) {
                     "It was unplugged before the copy finished. Plug it in again and Spare carries on."
                         .into()
                 } else {
-                    "Spare couldn't copy to it, and will try again. If this stays, ask for help with the drive."
+                    "Spare couldn't copy to it, and will try again. If this stays, ask for help from the family member who suggested Spare."
                         .into()
                 });
             });
@@ -1269,7 +1269,7 @@ impl Snapshot {
             return Some((
                 "The USB drive is full",
                 format!(
-                    "{} didn't fit. {laptop} Ask for help to get a bigger drive.",
+                    "{} didn't fit. {laptop} Ask for help from the family member who suggested Spare, to get a bigger drive.",
                     size(d.report.no_room_for)
                 ),
             ));

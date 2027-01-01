@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.3.1 – 2027-01-01
+
+- Messages that say to ask for help now say who: the family member who suggested Spare. The manual says the same, and explains where the round sign is.
+
 ## 0.3.0 – 2026-12-31
 
 - **A USB drive can hold a copy too.** The same folders are copied to it whenever it's plugged in, even when the laptop is off. Choose it once in Settings. Old versions are kept on it, big changes stop it, and nothing else on the drive is touched.

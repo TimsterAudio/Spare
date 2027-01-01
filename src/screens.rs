@@ -453,7 +453,7 @@ impl App {
         if s.upheaval.is_some() {
             para(
                 ui,
-                "If you moved or tidied a lot of files, that's fine: carry on. If you didn't expect this, leave it paused and ask someone to look at this computer first. Nothing is copied while it's paused.",
+                "If you moved or tidied a lot of files, that's fine: carry on. If you didn't expect this, leave it paused and ask for help from the family member who suggested Spare. Nothing is copied while it's paused.",
             );
             ui.horizontal(|ui| {
                 if button(ui, "Yes, carry on", true, true) {
@@ -720,7 +720,7 @@ impl App {
         if s.is_a_lot() {
             notice(
                 ui,
-                "That's a great many files. If you didn't change that many on the laptop yourself, choose \"Leave them there\" and ask someone to look at the laptop.",
+                "That's a great many files. If you didn't change that many on the laptop yourself, choose \"Leave them there\" and ask for help from the family member who suggested Spare.",
             );
         }
         if self.sure == Some(Sure::Bring) {
